@@ -1,0 +1,449 @@
+openapi: 3.1.0
+info:
+  title: catalog-service
+  version: 1.0.0
+  description: |
+    Каталог ресторанов, меню и доступности блюд платформы FoodFlow.
+
+    Сервис — единственный источник истины для сущностей «Ресторан», «Меню»,
+    «Блюдо» и «Стоп-лист». Читается клиентскими приложениями в 100 раз чаще,
+    чем оформляются заказы, поэтому масштабируется и кэшируется отдельно.
+
+    Внутренние эндпоинты (тег `internal`) вызываются другими сервисами
+    и недоступны из внешней сети: API Gateway публикует только пути `/api/v1/**`.
+  contact:
+    name: FoodFlow team
+    email: api@foodflow.example
+  license:
+    name: Proprietary
+    identifier: LicenseRef-FoodFlow-Proprietary
+servers:
+  - url: https://api.foodflow.example
+    description: Внешний вход через API Gateway
+  - url: http://catalog-service:8080
+    description: Внутрисервисная сеть (internal)
+tags:
+  - name: public
+    description: Эндпоинты для клиентов и партнёрских приложений через API Gateway
+  - name: internal
+    description: Только для синхронных вызовов из других сервисов
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/restaurants:
+    get:
+      tags: [public]
+      operationId: listRestaurants
+      summary: Список ресторанов с фильтрами
+      description: |
+        Поиск и фильтрация ресторанов. Для полнотекстового поиска и фасетных
+        фильтров используется Elasticsearch, актуальность индекса — eventual
+        consistency (обновление через событие `catalog.menu_updated`).
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: city
+          in: query
+          description: Город доставки
+          schema: { type: string }
+          example: Москва
+        - name: cuisine
+          in: query
+          description: Тип кухни
+          schema: { type: string }
+          example: italian
+        - name: search
+          in: query
+          description: Поиск по названию ресторана или блюда
+          schema: { type: string, minLength: 2, maxLength: 100 }
+          example: паста
+        - name: openNow
+          in: query
+          description: Только рестораны, открытые сейчас
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Страница ресторанов
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RestaurantPage' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/restaurants/{restaurantId}:
+    get:
+      tags: [public]
+      operationId: getRestaurant
+      summary: Карточка ресторана
+      parameters:
+        - $ref: '#/components/parameters/RestaurantId'
+      responses:
+        '200':
+          description: Ресторан
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Restaurant' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/restaurants/{restaurantId}/menu:
+    get:
+      tags: [public]
+      operationId: getRestaurantMenu
+      summary: Меню ресторана с категориями и доступностью
+      parameters:
+        - $ref: '#/components/parameters/RestaurantId'
+      responses:
+        '200':
+          description: Меню ресторана
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Menu' }
+              example:
+                restaurantId: 8f14e45f-ea1d-4c1a-9f0b-2b7f1c3d4e5a
+                currency: RUB
+                updatedAt: '2026-12-05T09:12:00Z'
+                categories:
+                  - id: 1
+                    name: Паста
+                    items:
+                      - id: 101
+                        name: Карбонара
+                        description: Спагетти, гуанчале, пекорино, яйцо
+                        price: { value: 590.00, currency: RUB }
+                        weightGram: 320
+                        imageUrl: https://cdn.foodflow.example/menu/101.jpg
+                        available: true
+                      - id: 102
+                        name: Болоньезе
+                        price: { value: 540.00, currency: RUB }
+                        weightGram: 340
+                        available: false
+                        unavailableReason: STOP_LIST
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /internal/v1/menu/validate:
+    post:
+      tags: [internal]
+      operationId: validateMenuItems
+      summary: Проверить состав и цены позиций меню
+      description: |
+        Вызывается order-service при создании заказа. Проверяет, что ресторан
+        принимает заказы, все позиции доступны, и возвращает актуальные цены.
+        Операция идемпотентна по содержимому запроса, заголовок
+        `Idempotency-Key` не обязателен.
+      parameters:
+        - name: X-Request-Id
+          in: header
+          required: false
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ValidateMenuRequest' }
+            example:
+              restaurantId: 8f14e45f-ea1d-4c1a-9f0b-2b7f1c3d4e5a
+              items:
+                - menuItemId: 101
+                  quantity: 2
+                - menuItemId: 102
+                  quantity: 1
+      responses:
+        '200':
+          description: Результат проверки (в том числе при частичной недоступности)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidateMenuResponse' }
+              example:
+                valid: false
+                restaurantOpen: true
+                totalAmount: { value: 1180.00, currency: RUB }
+                items:
+                  - menuItemId: 101
+                    name: Карбонара
+                    unitPrice: { value: 590.00, currency: RUB }
+                    quantity: 2
+                    available: true
+                  - menuItemId: 102
+                    name: Болоньезе
+                    unitPrice: { value: 540.00, currency: RUB }
+                    quantity: 1
+                    available: false
+                unavailableItems:
+                  - menuItemId: 102
+                    reason: STOP_LIST
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Ресторан закрыт или не принимает заказы
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /internal/v1/menu-items/{menuItemId}:
+    get:
+      tags: [internal]
+      operationId: getMenuItem
+      summary: Получить позицию меню по идентификатору
+      parameters:
+        - name: menuItemId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: Позиция меню
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MenuItem' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT, выданный Keycloak. Внутренние вызовы — client credentials.
+  parameters:
+    Page:
+      name: page
+      in: query
+      description: Номер страницы, начиная с 0
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      name: size
+      in: query
+      description: Размер страницы
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    RestaurantId:
+      name: restaurantId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    BadRequest:
+      description: Некорректный запрос
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Нет или истёк токен
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Объект не найден
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: Превышен лимит запросов
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ServiceUnavailable:
+      description: Сервис временно недоступен
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    Money:
+      type: object
+      required: [value, currency]
+      properties:
+        value:
+          type: number
+          format: decimal
+          multipleOf: 0.01
+          example: 590.00
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: RUB
+    Restaurant:
+      type: object
+      required: [id, name, city, address, rating, openNow, cuisines]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, example: Паста и точка }
+        description: { type: string }
+        city: { type: string, example: Москва }
+        address: { type: string, example: 'ул. Тверская, 12' }
+        location:
+          type: object
+          properties:
+            lat: { type: number, format: double, minimum: -90, maximum: 90 }
+            lon: { type: number, format: double, minimum: -180, maximum: 180 }
+        rating: { type: number, format: float, minimum: 0, maximum: 5, example: 4.7 }
+        reviewCount: { type: integer, minimum: 0 }
+        cuisines:
+          type: array
+          items: { type: string }
+          example: [italian, european]
+        openNow: { type: boolean }
+        deliveryFee: { $ref: '#/components/schemas/Money' }
+        minOrder: { $ref: '#/components/schemas/Money' }
+        estimatedDeliveryMinutes: { type: integer, minimum: 5, example: 35 }
+        imageUrl: { type: string, format: uri }
+        updatedAt: { type: string, format: date-time }
+    RestaurantPage:
+      type: object
+      required: [items, page, size, totalElements, totalPages]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Restaurant' }
+        page: { type: integer, minimum: 0 }
+        size: { type: integer, minimum: 1 }
+        totalElements: { type: integer, minimum: 0 }
+        totalPages: { type: integer, minimum: 0 }
+    Menu:
+      type: object
+      required: [restaurantId, currency, categories, updatedAt]
+      properties:
+        restaurantId: { type: string, format: uuid }
+        currency: { type: string, example: RUB }
+        updatedAt: { type: string, format: date-time }
+        categories:
+          type: array
+          items: { $ref: '#/components/schemas/MenuCategory' }
+    MenuCategory:
+      type: object
+      required: [id, name, items]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string, example: Паста }
+        sortOrder: { type: integer }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/MenuItem' }
+    MenuItem:
+      type: object
+      required: [id, name, price, available]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string, example: Карбонара }
+        description: { type: string }
+        price: { $ref: '#/components/schemas/Money' }
+        weightGram: { type: integer, minimum: 0 }
+        calories: { type: integer, minimum: 0 }
+        imageUrl: { type: string, format: uri }
+        available: { type: boolean }
+        unavailableReason:
+          type: string
+          enum: [STOP_LIST, RESTAURANT_CLOSED, OUT_OF_INGREDIENTS]
+    ValidateMenuRequest:
+      type: object
+      required: [restaurantId, items]
+      properties:
+        restaurantId: { type: string, format: uuid }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            required: [menuItemId, quantity]
+            properties:
+              menuItemId: { type: integer, format: int64 }
+              quantity: { type: integer, minimum: 1, maximum: 20 }
+    ValidateMenuResponse:
+      type: object
+      required: [valid, restaurantOpen, totalAmount, items]
+      properties:
+        valid: { type: boolean }
+        restaurantOpen: { type: boolean }
+        totalAmount: { $ref: '#/components/schemas/Money' }
+        items:
+          type: array
+          items:
+            type: object
+            required: [menuItemId, name, unitPrice, quantity, available]
+            properties:
+              menuItemId: { type: integer, format: int64 }
+              name: { type: string }
+              unitPrice: { $ref: '#/components/schemas/Money' }
+              quantity: { type: integer }
+              available: { type: boolean }
+        unavailableItems:
+          type: array
+          items:
+            type: object
+            required: [menuItemId, reason]
+            properties:
+              menuItemId: { type: integer, format: int64 }
+              reason:
+                type: string
+                enum: [STOP_LIST, RESTAURANT_CLOSED, OUT_OF_INGREDIENTS]
+    Problem:
+      type: object
+      description: Единая модель ошибок (RFC 9457 / application/problem+json)
+      required: [type, title, status, code, traceId]
+      properties:
+        type: { type: string, format: uri, example: https://errors.foodflow.example/menu-item-unavailable }
+        title: { type: string, example: Позиция недоступна }
+        status: { type: integer, example: 409 }
+        detail: { type: string, example: 'Позиция 102 находится в стоп-листе' }
+        instance: { type: string, format: uri, example: 'https://api.foodflow.example/internal/v1/menu/validate' }
+        code: { type: string, example: MENU_ITEM_UNAVAILABLE }
+        traceId: { type: string, example: 4bf92f3577b34da6a3ce929d0e0e4736 }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+    EventEnvelope:
+      type: object
+      description: Общий конверт событий Kafka. Публикуется через transactional outbox.
+      required: [eventId, eventType, schemaVersion, occurredAt, payload]
+      properties:
+        eventId: { type: string, format: uuid }
+        eventType: { type: string, example: catalog.menu_updated }
+        schemaVersion: { type: integer, minimum: 1, example: 1 }
+        occurredAt: { type: string, format: date-time }
+        correlationId: { type: string, description: Идентификатор бизнес-операции для сквозной трассировки }
+        payload: { type: object }
+    MenuUpdatedEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            eventType: { const: catalog.menu_updated }
+            payload:
+              type: object
+              required: [restaurantId, updatedAt, changedItems]
+              properties:
+                restaurantId: { type: string, format: uuid }
+                updatedAt: { type: string, format: date-time }
+                changedItems:
+                  type: array
+                  items: { type: integer, format: int64 }
+    ItemUnavailableEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            eventType: { const: catalog.item_unavailable }
+            payload:
+              type: object
+              required: [restaurantId, menuItemId, reason]
+              properties:
+                restaurantId: { type: string, format: uuid }
+                menuItemId: { type: integer, format: int64 }
+                reason: { type: string, enum: [STOP_LIST, OUT_OF_INGREDIENTS] }

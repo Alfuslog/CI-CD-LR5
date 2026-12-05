@@ -1,0 +1,512 @@
+openapi: 3.1.0
+info:
+  title: delivery-service
+  version: 1.0.0
+  description: |
+    Доставка платформы FoodFlow: подбор курьера, назначение, трекинг и
+    подтверждение передачи заказа.
+
+    Сервис подписан на `order.ready` и `order.cancelled` из топика `orders`.
+    Подбор курьера выполняется по геоиндексу Redis (GEO) с учётом смены и
+    текущей загрузки; если курьер не найден за 10 минут, публикуется
+    `delivery.assignment_failed`, и order-service запускает компенсацию.
+
+    Собственное хранилище — PostgreSQL (доставки, курьеры, смены) и Redis
+    (гео-позиции и распределённые блокировки назначения).
+  contact:
+    name: FoodFlow team
+    email: api@foodflow.example
+  license:
+    name: Proprietary
+    identifier: LicenseRef-FoodFlow-Proprietary
+servers:
+  - url: https://api.foodflow.example
+    description: Внешний вход через API Gateway
+  - url: http://delivery-service:8080
+    description: Внутрисервисная сеть (internal)
+tags:
+  - name: public
+    description: Эндпоинты для клиента и приложения курьера
+  - name: internal
+    description: Только для вызовов из других сервисов
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/deliveries/{deliveryId}/tracking:
+    get:
+      tags: [public]
+      operationId: getTracking
+      summary: Статус доставки и местоположение курьера
+      description: |
+        Доступно клиенту — владельцу заказа. Отдаёт последнюю точку трекинга
+        (не чаще одного обновления в 5 секунд) и ETA. Полная история точек
+        доступна только support/admin.
+      parameters:
+        - $ref: '#/components/parameters/DeliveryId'
+      responses:
+        '200':
+          description: Трекинг доставки
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrackingInfo' }
+              example:
+                deliveryId: 1c9f7b20-2a44-4d8e-9f11-7a3b5c6d8e90
+                status: ON_THE_WAY
+                courier:
+                  id: 3a7c1f90-8b2e-4d6a-9e11-5c4b3a2d1f00
+                  name: Иван
+                  phone: '+79990002233'
+                  rating: 4.9
+                  vehicle: BIKE
+                etaMinutes: 12
+                lastPoint: { lat: 55.7601, lon: 37.6184, at: '2026-12-05T10:52:10Z' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/courier/assignments:
+    get:
+      tags: [public]
+      operationId: listCourierAssignments
+      summary: Активные назначения курьера
+      description: Доступно роли `courier`. Возвращает назначения в статусах ASSIGNED/ACCEPTED/PICKED_UP.
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [ASSIGNED, ACCEPTED, PICKED_UP]
+      responses:
+        '200':
+          description: Список назначений
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Assignment' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/courier/assignments/{deliveryId}/accept:
+    post:
+      tags: [public]
+      operationId: acceptAssignment
+      summary: Курьер принимает назначение
+      parameters:
+        - $ref: '#/components/parameters/DeliveryId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Назначение принято
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Assignment' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Назначение уже принято другим курьером
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /api/v1/courier/assignments/{deliveryId}/pickup:
+    post:
+      tags: [public]
+      operationId: confirmPickup
+      summary: Курьер забрал заказ из ресторана
+      parameters:
+        - $ref: '#/components/parameters/DeliveryId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Заказ забран
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Assignment' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Недопустимый переход статуса
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /api/v1/courier/assignments/{deliveryId}/complete:
+    post:
+      tags: [public]
+      operationId: completeDelivery
+      summary: Курьер подтверждает доставку
+      parameters:
+        - $ref: '#/components/parameters/DeliveryId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CompleteDeliveryRequest' }
+            example:
+              deliveryCode: '4821'
+              comment: Передал лично
+      responses:
+        '200':
+          description: Доставка завершена
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Assignment' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Неверный код или недопустимый статус
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /api/v1/courier/location:
+    post:
+      tags: [public]
+      operationId: updateCourierLocation
+      summary: Обновить геопозицию курьера
+      description: |
+        Принимает точку не чаще одного раза в 5 секунд. Запись идёт в Redis GEO;
+        в PostgreSQL сохраняются только агрегированные точки маршрута с шагом 60 секунд.
+      parameters:
+        - name: X-Request-Id
+          in: header
+          required: false
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CourierLocation' }
+            example:
+              lat: 55.7601
+              lon: 37.6184
+              accuracyM: 8
+              capturedAt: '2026-12-05T10:52:10Z'
+      responses:
+        '202':
+          description: Точка принята
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /internal/v1/deliveries:
+    post:
+      tags: [internal]
+      operationId: createDelivery
+      summary: Создать доставку по заказу
+      description: |
+        Основной триггер — событие `order.ready`. Эндпоинт используется как
+        fallback для повторной обработки и ручного создания оператором поддержки.
+        Идемпотентно по `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateDeliveryRequest' }
+            example:
+              orderId: 9a4d1e2c-6b7f-4a08-b3c5-0e1f2d3c4b5a
+              restaurantId: 8f14e45f-ea1d-4c1a-9f0b-2b7f1c3d4e5a
+              restaurant:
+                name: Паста и точка
+                address: ул. Тверская, 12
+                lat: 55.7642
+                lon: 37.6055
+              customer:
+                name: Александр
+                phone: '+79990001122'
+              deliveryAddress:
+                city: Москва
+                street: Тверская
+                house: '12'
+                apartment: '45'
+                lat: 55.7558
+                lon: 37.6173
+              readyAt: '2026-12-05T10:50:00Z'
+              amount: { value: 1029.00, currency: RUB }
+      responses:
+        '201':
+          description: Доставка создана
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Delivery' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Доставка по заказу уже существует
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /internal/v1/deliveries/{deliveryId}:
+    get:
+      tags: [internal]
+      operationId: getDeliveryInternal
+      summary: Получить доставку (для других сервисов)
+      parameters:
+        - $ref: '#/components/parameters/DeliveryId'
+      responses:
+        '200':
+          description: Доставка
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Delivery' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'JWT Keycloak. Роли: client, courier, support, admin.'
+  parameters:
+    DeliveryId:
+      name: deliveryId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    BadRequest:
+      description: Некорректный запрос
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Нет или истёк токен
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Недостаточно прав
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Доставка не найдена
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: Превышен лимит обновлений позиции
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    Money:
+      type: object
+      required: [value, currency]
+      properties:
+        value: { type: number, format: decimal, multipleOf: 0.01 }
+        currency: { type: string, pattern: '^[A-Z]{3}$', example: RUB }
+    GeoPoint:
+      type: object
+      required: [lat, lon]
+      properties:
+        lat: { type: number, format: double, minimum: -90, maximum: 90 }
+        lon: { type: number, format: double, minimum: -180, maximum: 180 }
+    Address:
+      type: object
+      required: [city, street, house, lat, lon]
+      properties:
+        city: { type: string }
+        street: { type: string }
+        house: { type: string }
+        apartment: { type: string }
+        entrance: { type: string }
+        floor: { type: string }
+        comment: { type: string }
+        lat: { type: number, format: double }
+        lon: { type: number, format: double }
+    DeliveryStatus:
+      type: string
+      enum:
+        - CREATED
+        - SEARCHING_COURIER
+        - COURIER_ASSIGNED
+        - ACCEPTED_BY_COURIER
+        - PICKED_UP
+        - ON_THE_WAY
+        - DELIVERED
+        - FAILED
+        - CANCELLED
+    Courier:
+      type: object
+      required: [id, name, phone, rating, vehicle]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, example: Иван }
+        phone: { type: string, example: '+79990002233' }
+        rating: { type: number, format: float, minimum: 0, maximum: 5 }
+        vehicle: { type: string, enum: [WALK, BIKE, CAR] }
+        currentPoint: { $ref: '#/components/schemas/GeoPoint' }
+    Delivery:
+      type: object
+      required: [id, orderId, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        restaurantId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/DeliveryStatus' }
+        courier: { $ref: '#/components/schemas/Courier' }
+        etaMinutes: { type: integer, minimum: 0 }
+        pickupAt: { type: string, format: date-time }
+        deliveredAt: { type: string, format: date-time }
+        failureReason: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Assignment:
+      type: object
+      required: [deliveryId, orderId, status, courierId]
+      properties:
+        deliveryId: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/DeliveryStatus' }
+        courierId: { type: string, format: uuid }
+        restaurant:
+          type: object
+          properties:
+            name: { type: string }
+            address: { type: string }
+            lat: { type: number, format: double }
+            lon: { type: number, format: double }
+        deliveryAddress: { $ref: '#/components/schemas/Address' }
+        customerPhone: { type: string }
+        amount: { $ref: '#/components/schemas/Money' }
+        acceptedAt: { type: string, format: date-time }
+        pickedUpAt: { type: string, format: date-time }
+    TrackingInfo:
+      type: object
+      required: [deliveryId, status, etaMinutes]
+      properties:
+        deliveryId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/DeliveryStatus' }
+        courier: { $ref: '#/components/schemas/Courier' }
+        etaMinutes: { type: integer, minimum: 0 }
+        lastPoint:
+          type: object
+          properties:
+            lat: { type: number, format: double }
+            lon: { type: number, format: double }
+            at: { type: string, format: date-time }
+        routePreview:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/GeoPoint' }
+    CourierLocation:
+      type: object
+      required: [lat, lon, capturedAt]
+      properties:
+        lat: { type: number, format: double }
+        lon: { type: number, format: double }
+        accuracyM: { type: number, format: float, minimum: 0, maximum: 500 }
+        capturedAt: { type: string, format: date-time }
+    CreateDeliveryRequest:
+      type: object
+      required: [orderId, restaurantId, restaurant, customer, deliveryAddress, readyAt, amount]
+      properties:
+        orderId: { type: string, format: uuid }
+        restaurantId: { type: string, format: uuid }
+        restaurant:
+          type: object
+          required: [name, address, lat, lon]
+          properties:
+            name: { type: string }
+            address: { type: string }
+            lat: { type: number, format: double }
+            lon: { type: number, format: double }
+            contactPhone: { type: string }
+        customer:
+          type: object
+          required: [name, phone]
+          properties:
+            name: { type: string }
+            phone: { type: string }
+        deliveryAddress: { $ref: '#/components/schemas/Address' }
+        readyAt: { type: string, format: date-time }
+        amount: { $ref: '#/components/schemas/Money' }
+    CompleteDeliveryRequest:
+      type: object
+      properties:
+        deliveryCode: { type: string, description: Код из приложения клиента }
+        comment: { type: string, maxLength: 500 }
+    Problem:
+      type: object
+      description: Единая модель ошибок (RFC 9457)
+      required: [type, title, status, code, traceId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string, format: uri }
+        code: { type: string, example: ASSIGNMENT_ALREADY_TAKEN }
+        traceId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+    EventEnvelope:
+      type: object
+      required: [eventId, eventType, schemaVersion, occurredAt, payload]
+      properties:
+        eventId: { type: string, format: uuid }
+        eventType: { type: string, example: delivery.courier_assigned }
+        schemaVersion: { type: integer, minimum: 1, example: 1 }
+        occurredAt: { type: string, format: date-time }
+        correlationId: { type: string }
+        payload: { type: object }
+    DeliveryEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            eventType:
+              type: string
+              enum:
+                - delivery.courier_assigned
+                - delivery.picked_up
+                - delivery.completed
+                - delivery.failed
+                - delivery.assignment_failed
+            payload:
+              type: object
+              required: [deliveryId, orderId, status]
+              properties:
+                deliveryId: { type: string, format: uuid }
+                orderId: { type: string, format: uuid }
+                courierId: { type: string, format: uuid }
+                status: { $ref: '#/components/schemas/DeliveryStatus' }
+                etaMinutes: { type: integer }
+                reason: { type: string }

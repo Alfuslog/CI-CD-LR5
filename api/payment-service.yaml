@@ -1,0 +1,371 @@
+openapi: 3.1.0
+info:
+  title: payment-service
+  version: 1.0.0
+  description: |
+    Приём платежей и возвратов платформы FoodFlow. Интегрируется с внешним
+    платёжным шлюзом (ЮKassa) и ведёт собственный журнал платежей и возвратов.
+
+    Сервис не хранит данные банковских карт: используется hosted payment page
+    провайдера, что упрощает соответствие PCI DSS. Все изменяющие операции
+    идемпотентны по `Idempotency-Key`, webhook провайдера проверяется по подписи.
+
+    Публикует события `payment.completed`, `payment.failed`, `payment.refunded`
+    в топик `payments` с ключом `orderId`.
+  contact:
+    name: FoodFlow team
+    email: api@foodflow.example
+  license:
+    name: Proprietary
+    identifier: LicenseRef-FoodFlow-Proprietary
+servers:
+  - url: https://api.foodflow.example
+    description: Внешний вход через API Gateway
+  - url: http://payment-service:8080
+    description: Внутрисервисная сеть (internal)
+tags:
+  - name: public
+    description: Эндпоинты для клиента и webhook провайдера
+  - name: internal
+    description: Только для синхронных вызовов из order-service
+security:
+  - bearerAuth: []
+paths:
+  /internal/v1/payments:
+    post:
+      tags: [internal]
+      operationId: createPayment
+      summary: Создать платёж по заказу
+      description: |
+        Вызывается order-service при оформлении заказа. Возвращает ссылку на
+        hosted payment page провайдера. Повтор с тем же `Idempotency-Key`
+        возвращает существующий платёж, а не создаёт новый.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: X-Request-Id
+          in: header
+          required: false
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePaymentRequest' }
+            example:
+              orderId: 9a4d1e2c-6b7f-4a08-b3c5-0e1f2d3c4b5a
+              amount: { value: 1029.00, currency: RUB }
+              method: CARD
+              description: 'Заказ FD-2026-000124'
+              returnUrl: https://foodflow.example/orders/9a4d1e2c-6b7f-4a08-b3c5-0e1f2d3c4b5a
+      responses:
+        '201':
+          description: Платёж создан
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+              example:
+                id: b2e0c7f4-1a93-4f0d-8c6e-7d25a1e9f310
+                orderId: 9a4d1e2c-6b7f-4a08-b3c5-0e1f2d3c4b5a
+                status: PENDING
+                amount: { value: 1029.00, currency: RUB }
+                method: CARD
+                paymentUrl: https://yookassa.ru/checkout/...
+                expiresAt: '2026-12-05T10:45:00Z'
+                createdAt: '2026-12-05T10:30:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Платёж по заказу уже существует с другими параметрами
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /internal/v1/payments/{paymentId}:
+    get:
+      tags: [internal]
+      operationId: getPaymentInternal
+      summary: Получить платёж (для других сервисов)
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Платёж
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /internal/v1/payments/{paymentId}/refunds:
+    post:
+      tags: [internal]
+      operationId: createRefund
+      summary: Создать возврат по платежу
+      description: |
+        Полный или частичный возврат. Вызывается order-service как компенсация
+        при отмене оплаченного заказа. Идемпотентно по `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefundRequest' }
+            example:
+              amount: { value: 1029.00, currency: RUB }
+              reason: ORDER_CANCELLED
+      responses:
+        '201':
+          description: Возврат создан
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Refund' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Возврат уже создан или превышает сумму платежа
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/payments/{paymentId}:
+    get:
+      tags: [public]
+      operationId: getPayment
+      summary: Статус платежа для клиента
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Платёж
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/payments/provider/webhook:
+    post:
+      tags: [public]
+      operationId: providerWebhook
+      summary: Webhook платёжного провайдера
+      description: |
+        Принимает уведомления ЮKassa. Аутентификация — подпись в заголовке
+        `X-Provider-Signature`, а не JWT (эндпоинт исключён из security).
+        Обработка идемпотентна по `providerEventId`.
+      security: []
+      parameters:
+        - name: X-Provider-Signature
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProviderWebhook' }
+      responses:
+        '200':
+          description: Уведомление принято
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received]
+                properties:
+                  received: { type: boolean, example: true }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT Keycloak (client credentials для сервисов)
+  parameters:
+    PaymentId:
+      name: paymentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID операции; повтор возвращает исходный результат
+      schema: { type: string, format: uuid }
+  responses:
+    BadRequest:
+      description: Некорректный запрос
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Нет/истёк токен или неверная подпись webhook
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Недостаточно прав
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Платёж не найден
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    UnprocessableEntity:
+      description: Ошибка валидации
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ServiceUnavailable:
+      description: Платёжный провайдер или сервис недоступен
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    Money:
+      type: object
+      required: [value, currency]
+      properties:
+        value: { type: number, format: decimal, multipleOf: 0.01, example: 1029.00 }
+        currency: { type: string, pattern: '^[A-Z]{3}$', example: RUB }
+    PaymentStatus:
+      type: string
+      enum: [CREATED, PENDING, SUCCEEDED, FAILED, CANCELLED, REFUNDED, PARTIALLY_REFUNDED]
+    Payment:
+      type: object
+      required: [id, orderId, status, amount, method, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/PaymentStatus' }
+        amount: { $ref: '#/components/schemas/Money' }
+        refundedAmount: { $ref: '#/components/schemas/Money' }
+        method: { type: string, enum: [CARD, SBP] }
+        paymentUrl: { type: string, format: uri }
+        providerPaymentId: { type: string }
+        description: { type: string }
+        failureReason: { type: string }
+        createdAt: { type: string, format: date-time }
+        paidAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+    CreatePaymentRequest:
+      type: object
+      required: [orderId, amount, method, returnUrl]
+      properties:
+        orderId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/Money' }
+        method: { type: string, enum: [CARD, SBP] }
+        description: { type: string, maxLength: 128 }
+        returnUrl: { type: string, format: uri }
+        idempotencyKey:
+          type: string
+          description: Дублируется в заголовке Idempotency-Key
+    RefundStatus:
+      type: string
+      enum: [CREATED, PENDING, SUCCEEDED, FAILED]
+    Refund:
+      type: object
+      required: [id, paymentId, status, amount, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        paymentId: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/RefundStatus' }
+        amount: { $ref: '#/components/schemas/Money' }
+        reason: { type: string }
+        providerRefundId: { type: string }
+        createdAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+    RefundRequest:
+      type: object
+      required: [reason]
+      properties:
+        amount:
+          allOf: [{ $ref: '#/components/schemas/Money' }]
+          description: Если не указана — полный возврат
+        reason:
+          type: string
+          enum: [ORDER_CANCELLED, RESTAURANT_REJECTED, DELIVERY_FAILED, DUPLICATE_PAYMENT]
+    ProviderWebhook:
+      type: object
+      required: [providerEventId, event, payment]
+      properties:
+        providerEventId: { type: string, format: uuid }
+        event:
+          type: string
+          enum: [payment.succeeded, payment.canceled, refund.succeeded]
+        payment:
+          type: object
+          properties:
+            providerPaymentId: { type: string }
+            status: { type: string }
+            amount: { $ref: '#/components/schemas/Money' }
+            capturedAt: { type: string, format: date-time }
+    Problem:
+      type: object
+      description: Единая модель ошибок (RFC 9457)
+      required: [type, title, status, code, traceId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string, format: uri }
+        code: { type: string, example: PAYMENT_ALREADY_REFUNDED }
+        traceId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+    EventEnvelope:
+      type: object
+      required: [eventId, eventType, schemaVersion, occurredAt, payload]
+      properties:
+        eventId: { type: string, format: uuid }
+        eventType: { type: string, example: payment.completed }
+        schemaVersion: { type: integer, minimum: 1, example: 1 }
+        occurredAt: { type: string, format: date-time }
+        correlationId: { type: string }
+        payload: { type: object }
+    PaymentEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            eventType:
+              type: string
+              enum: [payment.completed, payment.failed, payment.refunded]
+            payload:
+              type: object
+              required: [paymentId, orderId, amount, currency]
+              properties:
+                paymentId: { type: string, format: uuid }
+                orderId: { type: string, format: uuid }
+                amount: { type: number, format: decimal }
+                currency: { type: string }
+                method: { type: string, enum: [CARD, SBP] }
+                refundId: { type: string, format: uuid }
+                reason: { type: string }
+    ConsumedEvents:
+      type: object
+      description: payment-service не подписан на доменные события, только на webhook провайдера.
+      properties: {}

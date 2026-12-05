@@ -1,0 +1,634 @@
+openapi: 3.1.0
+info:
+  title: order-service
+  version: 1.0.0
+  description: |
+    Центральный сервис заказов платформы FoodFlow. Владеет агрегатом «Заказ»,
+    корзиной и историей статусов, управляет сагой «заказ → оплата → доставка».
+
+    Сервис принимает клиентские запросы через API Gateway, синхронно проверяет
+    меню в catalog-service, резервирует промокод в promo-service и создаёт платёж
+    в payment-service. Дальнейшие переходы статусов выполняются по событиям
+    `payment.*` и `delivery.*` из Kafka.
+
+    **Гарантии**
+    - создание заказа идемпотентно по заголовку `Idempotency-Key`;
+    - события публикуются через transactional outbox (атомарно с изменением БД);
+    - повторно доставленные события игнорируются по `eventId` (таблица processed_events);
+    - при сбое на любом шаге выполняются компенсации: отмена заказа, возврат
+      платежа, освобождение резерва промокода.
+  contact:
+    name: FoodFlow team
+    email: api@foodflow.example
+  license:
+    name: Proprietary
+    identifier: LicenseRef-FoodFlow-Proprietary
+servers:
+  - url: https://api.foodflow.example
+    description: Внешний вход через API Gateway
+  - url: http://order-service:8080
+    description: Внутрисервисная сеть (internal)
+tags:
+  - name: public
+    description: Эндпоинты для клиента и приложения ресторана через API Gateway
+  - name: internal
+    description: Только для синхронных вызовов из других сервисов
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/orders:
+    post:
+      tags: [public]
+      operationId: createOrder
+      summary: Создать заказ и инициировать оплату
+      description: |
+        Шаги саги:
+        1. Проверка меню и цен в catalog-service.
+        2. Проверка и резерв промокода в promo-service.
+        3. Создание заказа в статусе `PENDING_PAYMENT` и запись в outbox.
+        4. Создание платежа в payment-service, возврат `paymentUrl`.
+
+        При ошибке любого шага заказ не создаётся либо сразу отменяется,
+        резерв промокода освобождается.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: X-Request-Id
+          in: header
+          required: false
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrderRequest' }
+            example:
+              restaurantId: 8f14e45f-ea1d-4c1a-9f0b-2b7f1c3d4e5a
+              items:
+                - menuItemId: 101
+                  quantity: 2
+                - menuItemId: 205
+                  quantity: 1
+              deliveryAddress:
+                city: Москва
+                street: Тверская
+                house: '12'
+                apartment: '45'
+                entrance: '2'
+                floor: '7'
+                comment: Позвонить за 5 минут
+                lat: 55.7558
+                lon: 37.6173
+              customerPhone: '+79990001122'
+              promoCode: WELCOME300
+              paymentMethod: CARD
+              comment: Без лука
+      responses:
+        '201':
+          description: Заказ создан и ожидает оплаты
+          headers:
+            Location:
+              schema: { type: string, format: uri }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+              example:
+                id: 9a4d1e2c-6b7f-4a08-b3c5-0e1f2d3c4b5a
+                number: FD-2026-000124
+                status: PENDING_PAYMENT
+                items:
+                  - menuItemId: 101
+                    name: Карбонара
+                    unitPrice: { value: 590.00, currency: RUB }
+                    quantity: 2
+                    totalPrice: { value: 1180.00, currency: RUB }
+                amounts:
+                  itemsTotal: { value: 1180.00, currency: RUB }
+                  discount: { value: 300.00, currency: RUB }
+                  deliveryFee: { value: 149.00, currency: RUB }
+                  total: { value: 1029.00, currency: RUB }
+                paymentUrl: https://pay.foodflow.example/9f2c...
+                expiresAt: '2026-12-05T10:45:00Z'
+                createdAt: '2026-12-05T10:30:00Z'
+                updatedAt: '2026-12-05T10:30:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: |
+            Конфликт: ресторан закрыт, позиция в стоп-листе, промокод
+            недоступен или повтор запроса с тем же `Idempotency-Key`,
+            но другим телом.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      tags: [public]
+      operationId: listOrders
+      summary: История заказов текущего пользователя
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: status
+          in: query
+          description: Фильтр по статусу
+          schema: { $ref: '#/components/schemas/OrderStatus' }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Страница заказов
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderPage' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/orders/{orderId}:
+    get:
+      tags: [public]
+      operationId: getOrder
+      summary: Получить заказ по идентификатору
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Заказ
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/orders/{orderId}/cancel:
+    post:
+      tags: [public]
+      operationId: cancelOrder
+      summary: Отменить заказ
+      description: |
+        Клиент может отменить заказ до статуса `ACCEPTED`. Если платёж уже прошёл,
+        запускается компенсация: возврат в payment-service и освобождение
+        промокода в promo-service через событие `promo.release_requested`.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CancelOrderRequest' }
+            example:
+              reason: Передумал
+      responses:
+        '200':
+          description: Заказ отменён или запущен возврат
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Заказ уже нельзя отменить
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /api/v1/orders/{orderId}/accept:
+    post:
+      tags: [public]
+      operationId: acceptOrder
+      summary: Ресторан принимает заказ
+      description: Доступно роли `restaurant`. После принятия заказ переходит в `ACCEPTED`.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Заказ принят
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Заказ уже обработан или отменён
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /api/v1/orders/{orderId}/reject:
+    post:
+      tags: [public]
+      operationId: rejectOrder
+      summary: Ресторан отклоняет заказ
+      description: |
+        Доступно роли `restaurant`. Запускает компенсацию: возврат платежа
+        (если он прошёл), освобождение промокода, уведомление клиента.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RestaurantDecisionRequest' }
+            example:
+              reason: Закончились ингредиенты
+      responses:
+        '200':
+          description: Заказ отклонён, запущен возврат
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Заказ уже обработан или отменён
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /api/v1/orders/{orderId}/ready:
+    post:
+      tags: [public]
+      operationId: markOrderReady
+      summary: Ресторан отмечает заказ готовым к выдаче
+      description: |
+        Доступно роли `restaurant`. Публикует событие `order.ready`,
+        на которое подписан delivery-service для назначения курьера.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Заказ готов
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Недопустимый переход статуса
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /internal/v1/orders/{orderId}/pickup:
+    get:
+      tags: [internal]
+      operationId: getOrderPickup
+      summary: Данные для передачи заказа курьеру
+      description: |
+        Вызывается delivery-service после получения события `order.ready`,
+        чтобы получить актуальные адрес ресторана и контакты клиента.
+        Содержит персональные данные, поэтому доступен только внутри сети.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Данные выдачи
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PickupInfo' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Заказ ещё не готов к выдаче
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'JWT Keycloak. Роли: client, restaurant, courier, support, admin.'
+  parameters:
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID операции; повтор с тем же ключом возвращает исходный результат
+      schema: { type: string, format: uuid }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      name: size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+  responses:
+    BadRequest:
+      description: Некорректный запрос
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Нет или истёк токен
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Недостаточно прав
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Заказ не найден
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    UnprocessableEntity:
+      description: Ошибка валидации полей
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: Превышен лимит запросов
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ServiceUnavailable:
+      description: Зависимость временно недоступна (circuit breaker открыт)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    Money:
+      type: object
+      required: [value, currency]
+      properties:
+        value: { type: number, format: decimal, multipleOf: 0.01, example: 1029.00 }
+        currency: { type: string, pattern: '^[A-Z]{3}$', example: RUB }
+    Address:
+      type: object
+      required: [city, street, house, lat, lon]
+      properties:
+        city: { type: string, example: Москва }
+        street: { type: string, example: Тверская }
+        house: { type: string, example: '12' }
+        apartment: { type: string, example: '45' }
+        entrance: { type: string, example: '2' }
+        floor: { type: string, example: '7' }
+        comment: { type: string, maxLength: 500 }
+        lat: { type: number, format: double }
+        lon: { type: number, format: double }
+    OrderStatus:
+      type: string
+      description: |
+        Жизненный цикл заказа. Переходы выполняются только сервисом заказов.
+        `PENDING_PAYMENT` → `PAID` → `AWAITING_RESTAURANT` → `ACCEPTED` →
+        `PREPARING` → `READY` → `COURIER_ASSIGNED` → `PICKED_UP` → `DELIVERED`.
+        Терминальные: `REJECTED`, `CANCELLED`, `REFUNDED`, `EXPIRED`.
+      enum:
+        - PENDING_PAYMENT
+        - PAID
+        - AWAITING_RESTAURANT
+        - ACCEPTED
+        - PREPARING
+        - READY
+        - COURIER_ASSIGNED
+        - PICKED_UP
+        - DELIVERED
+        - REJECTED
+        - CANCELLED
+        - REFUNDING
+        - REFUNDED
+        - EXPIRED
+    CreateOrderRequest:
+      type: object
+      required: [restaurantId, items, deliveryAddress, customerPhone, paymentMethod]
+      properties:
+        restaurantId: { type: string, format: uuid }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            required: [menuItemId, quantity]
+            properties:
+              menuItemId: { type: integer, format: int64 }
+              quantity: { type: integer, minimum: 1, maximum: 20 }
+        deliveryAddress: { $ref: '#/components/schemas/Address' }
+        customerPhone:
+          type: string
+          pattern: '^\+7[0-9]{10}$'
+          example: '+79990001122'
+        promoCode:
+          type: string
+          minLength: 2
+          maxLength: 32
+          example: WELCOME300
+        paymentMethod:
+          type: string
+          enum: [CARD, SBP]
+          example: CARD
+        comment: { type: string, maxLength: 500 }
+    CancelOrderRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 3, maxLength: 500, example: Передумал }
+    RestaurantDecisionRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 3, maxLength: 500, example: Закончились ингредиенты }
+    OrderItem:
+      type: object
+      required: [menuItemId, name, unitPrice, quantity]
+      properties:
+        menuItemId: { type: integer, format: int64 }
+        name: { type: string, example: Карбонара }
+        unitPrice: { $ref: '#/components/schemas/Money' }
+        quantity: { type: integer, minimum: 1 }
+        totalPrice: { $ref: '#/components/schemas/Money' }
+    OrderAmounts:
+      type: object
+      required: [itemsTotal, discount, deliveryFee, total]
+      properties:
+        itemsTotal: { $ref: '#/components/schemas/Money' }
+        discount: { $ref: '#/components/schemas/Money' }
+        deliveryFee: { $ref: '#/components/schemas/Money' }
+        total: { $ref: '#/components/schemas/Money' }
+    OrderStatusHistory:
+      type: object
+      required: [status, changedAt]
+      properties:
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        changedAt: { type: string, format: date-time }
+        comment: { type: string }
+    Order:
+      type: object
+      required: [id, number, status, amounts, items, createdAt, updatedAt, expiresAt]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string, example: FD-2026-000124 }
+        customerId: { type: string, format: uuid }
+        restaurantId: { type: string, format: uuid }
+        restaurantName: { type: string }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrderItem' }
+        deliveryAddress: { $ref: '#/components/schemas/Address' }
+        amounts: { $ref: '#/components/schemas/OrderAmounts' }
+        paymentId: { type: string, format: uuid }
+        paymentUrl: { type: string, format: uri }
+        deliveryId: { type: string, format: uuid }
+        promoCode: { type: string }
+        comment: { type: string }
+        cancelReason: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time, description: Время истечения оплаты }
+        history:
+          type: array
+          items: { $ref: '#/components/schemas/OrderStatusHistory' }
+    OrderPage:
+      type: object
+      required: [items, page, size, totalElements, totalPages]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Order' }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+    PickupInfo:
+      type: object
+      required: [orderId, restaurant, customer, deliveryAddress, readyAt, amount]
+      properties:
+        orderId: { type: string, format: uuid }
+        restaurant:
+          type: object
+          required: [name, address, lat, lon]
+          properties:
+            name: { type: string }
+            address: { type: string }
+            lat: { type: number, format: double }
+            lon: { type: number, format: double }
+            contactPhone: { type: string }
+        customer:
+          type: object
+          required: [name, phone]
+          properties:
+            name: { type: string }
+            phone: { type: string }
+        deliveryAddress: { $ref: '#/components/schemas/Address' }
+        itemsSummary: { type: string, example: '2 × Карбонара, 1 × Тирамису' }
+        readyAt: { type: string, format: date-time }
+        amount: { $ref: '#/components/schemas/Money' }
+    Problem:
+      type: object
+      description: Единая модель ошибок (RFC 9457 / application/problem+json)
+      required: [type, title, status, code, traceId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string, format: uri }
+        code: { type: string, example: ORDER_INVALID_STATE }
+        traceId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+    EventEnvelope:
+      type: object
+      description: Конверт события Kafka (публикуется через outbox)
+      required: [eventId, eventType, schemaVersion, occurredAt, payload]
+      properties:
+        eventId: { type: string, format: uuid }
+        eventType: { type: string, example: order.ready }
+        schemaVersion: { type: integer, minimum: 1, example: 1 }
+        occurredAt: { type: string, format: date-time }
+        correlationId: { type: string, description: Совпадает с orderId для сквозной трассировки }
+        payload: { type: object }
+    OrderEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            eventType:
+              type: string
+              enum:
+                - order.created
+                - order.accepted
+                - order.rejected
+                - order.ready
+                - order.cancelled
+                - order.completed
+            payload:
+              type: object
+              required: [orderId, status, customerId, restaurantId]
+              properties:
+                orderId: { type: string, format: uuid }
+                orderNumber: { type: string }
+                status: { $ref: '#/components/schemas/OrderStatus' }
+                customerId: { type: string, format: uuid }
+                restaurantId: { type: string, format: uuid }
+                deliveryId: { type: string, format: uuid }
+                amount: { $ref: '#/components/schemas/Money' }
+                reason: { type: string }
+                occurredAt: { type: string, format: date-time }
+    ConsumedEvents:
+      type: object
+      description: |
+        События, которые потребляет order-service (топики payments и deliveries).
+        Обработчики идемпотентны по `eventId`, порядок гарантируется ключом `orderId`.
+      properties:
+        paymentCompleted:
+          $ref: '#/components/schemas/EventEnvelope'
+        paymentFailed:
+          $ref: '#/components/schemas/EventEnvelope'
+        paymentRefunded:
+          $ref: '#/components/schemas/EventEnvelope'
+        courierAssigned:
+          $ref: '#/components/schemas/EventEnvelope'
+        deliveryCompleted:
+          $ref: '#/components/schemas/EventEnvelope'
+        deliveryFailed:
+          $ref: '#/components/schemas/EventEnvelope'

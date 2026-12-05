@@ -1,0 +1,317 @@
+openapi: 3.1.0
+info:
+  title: notification-service
+  version: 1.0.0
+  description: |
+    Уведомления платформы FoodFlow: email, SMS и push.
+
+    Сервис не влияет на основной сценарий заказа: его недоступность не должна
+    ломать оформление или доставку. Работает только асинхронно — подписан на
+    события `orders`, `payments` и `deliveries`, поэтому легко масштабируется
+    независимо от бизнес-сервисов.
+
+    Журнал отправок хранится в MongoDB: структура разных каналов и шаблонов
+    отличается, а гибкая схема позволяет добавлять поля без миграций.
+    Публикует `notification.sent` / `notification.failed` для мониторинга.
+  contact:
+    name: FoodFlow team
+    email: api@foodflow.example
+  license:
+    name: Proprietary
+    identifier: LicenseRef-FoodFlow-Proprietary
+servers:
+  - url: https://api.foodflow.example
+    description: Внешний вход через API Gateway
+  - url: http://notification-service:8080
+    description: Внутрисервисная сеть (internal)
+tags:
+  - name: public
+    description: Просмотр истории уведомлений (support/admin)
+  - name: internal
+    description: Только для вызовов из других сервисов
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/notifications:
+    get:
+      tags: [public]
+      operationId: listNotifications
+      summary: История отправок
+      description: Доступно роли `support` или `admin`.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: channel
+          in: query
+          schema: { $ref: '#/components/schemas/NotificationChannel' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/NotificationStatus' }
+        - name: recipient
+          in: query
+          description: Маскированный адрес или телефон
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Страница уведомлений
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationPage' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/notifications/{notificationId}:
+    get:
+      tags: [public]
+      operationId: getNotification
+      summary: Детали отправки
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+      responses:
+        '200':
+          description: Уведомление
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Notification' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /internal/v1/notifications:
+    post:
+      tags: [internal]
+      operationId: sendNotification
+      summary: Отправить уведомление вручную
+      description: |
+        Используется support для повторной отправки или служебных сообщений.
+        Основной поток — обработка событий из Kafka. Идемпотентно по
+        `Idempotency-Key`, повторная отправка с тем же ключом не дублируется.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SendNotificationRequest' }
+            example:
+              recipient:
+                userId: 5d1e7a90-3c2b-4f6a-8e1d-9b0c2a4f6e8d
+                phone: '+79990001122'
+                email: alex@example.com
+              channel: PUSH
+              templateCode: order_delivered
+              variables:
+                orderNumber: FD-2026-000124
+                courierName: Иван
+              correlationId: 9a4d1e2c-6b7f-4a08-b3c5-0e1f2d3c4b5a
+      responses:
+        '202':
+          description: Уведомление поставлено в очередь
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Notification' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+  /internal/v1/templates/{templateCode}:
+    get:
+      tags: [internal]
+      operationId: getTemplate
+      summary: Получить шаблон уведомления
+      parameters:
+        - name: templateCode
+          in: path
+          required: true
+          schema: { type: string, example: order_delivered }
+      responses:
+        '200':
+          description: Шаблон
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Template' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'JWT Keycloak. Роли: support, admin; сервисы — client credentials.'
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      name: size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    NotificationId:
+      name: notificationId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    BadRequest:
+      description: Некорректный запрос
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Нет или истёк токен
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Недостаточно прав
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Уведомление не найдено
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    UnprocessableEntity:
+      description: Неизвестный шаблон или канал
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    NotificationChannel:
+      type: string
+      enum: [EMAIL, SMS, PUSH]
+    NotificationStatus:
+      type: string
+      enum: [QUEUED, SENT, FAILED, RETRYING]
+    Recipient:
+      type: object
+      properties:
+        userId: { type: string, format: uuid }
+        phone: { type: string, example: '+79990001122' }
+        email: { type: string, format: email, example: alex@example.com }
+        deviceToken: { type: string }
+    Notification:
+      type: object
+      required: [id, channel, templateCode, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        channel: { $ref: '#/components/schemas/NotificationChannel' }
+        templateCode: { type: string, example: order_delivered }
+        recipient:
+          type: object
+          properties:
+            masked: { type: string, example: '+7***1122' }
+        status: { $ref: '#/components/schemas/NotificationStatus' }
+        attempts: { type: integer, minimum: 0 }
+        correlationId: { type: string }
+        providerMessageId: { type: string }
+        error: { type: string }
+        createdAt: { type: string, format: date-time }
+        sentAt: { type: string, format: date-time }
+    NotificationPage:
+      type: object
+      required: [items, page, size, totalElements, totalPages]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Notification' }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer }
+        totalPages: { type: integer }
+    SendNotificationRequest:
+      type: object
+      required: [recipient, channel, templateCode, variables]
+      properties:
+        recipient: { $ref: '#/components/schemas/Recipient' }
+        channel: { $ref: '#/components/schemas/NotificationChannel' }
+        templateCode: { type: string, maxLength: 64 }
+        variables:
+          type: object
+          additionalProperties:
+            type: string
+        correlationId: { type: string }
+        scheduledAt: { type: string, format: date-time }
+    Template:
+      type: object
+      required: [code, channel, subject, body]
+      properties:
+        code: { type: string }
+        channel: { $ref: '#/components/schemas/NotificationChannel' }
+        subject: { type: string }
+        body: { type: string, description: 'Шаблон с плейсхолдерами {{variable}}' }
+        version: { type: integer }
+    Problem:
+      type: object
+      description: Единая модель ошибок (RFC 9457)
+      required: [type, title, status, code, traceId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string, format: uri }
+        code: { type: string, example: TEMPLATE_NOT_FOUND }
+        traceId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+    EventEnvelope:
+      type: object
+      required: [eventId, eventType, schemaVersion, occurredAt, payload]
+      properties:
+        eventId: { type: string, format: uuid }
+        eventType: { type: string, example: notification.sent }
+        schemaVersion: { type: integer, minimum: 1, example: 1 }
+        occurredAt: { type: string, format: date-time }
+        correlationId: { type: string }
+        payload: { type: object }
+    NotificationEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            eventType:
+              type: string
+              enum: [notification.sent, notification.failed]
+            payload:
+              type: object
+              required: [notificationId, channel, status]
+              properties:
+                notificationId: { type: string, format: uuid }
+                channel: { $ref: '#/components/schemas/NotificationChannel' }
+                templateCode: { type: string }
+                status: { $ref: '#/components/schemas/NotificationStatus' }
+                error: { type: string }
+    ConsumedEvents:
+      type: object
+      description: |
+        Подписки notification-service (топики orders, payments, deliveries):
+        order.created, order.accepted, order.rejected, order.ready,
+        order.cancelled, order.completed, payment.completed, payment.failed,
+        payment.refunded, delivery.courier_assigned, delivery.picked_up,
+        delivery.completed, delivery.failed.
+        Каждому событию соответствует шаблон; выбор канала — по настройкам
+        пользователя. Обработка идемпотентна по паре (eventId, channel).
+      properties: {}

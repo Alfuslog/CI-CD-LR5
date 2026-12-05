@@ -1,0 +1,7 @@
+extends:
+  - recommended
+
+rules:
+  # Схемы событий Kafka описаны в components/schemas и не привязаны к HTTP-путям,
+  # поэтому для этого проекта предупреждение об «неиспользуемых» компонентах отключено.
+  no-unused-components: off
