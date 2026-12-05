@@ -1,21 +1,172 @@
-# Лабораторная работа №3. Декомпозиция и проектирование микросервисной системы
+# Лабораторные работы №3–4. Проектирование и реализация микросервисов
 
 **Предметная область:** доставка еды из ресторанов (платформа **FoodFlow**).
 **Выполнил:** Зрожаев А. В., группа ВПР33.
-**Что сдаётся:** этот репозиторий — отчёт (README), исходники и экспорт схем, OpenAPI-контракты всех сервисов.
+**Что сдаётся:** репозиторий с отчётом ЛР3 (проектирование), исходниками ЛР4 (реализация), диаграммами, OpenAPI-контрактами, тестами и демонстрационными сценариями.
+
+## ЛР4. Реализация микросервисов
+
+### Стек и почему он
+
+| Технология | Роль | Обоснование |
+|---|---|---|
+| **Python 3.12+** | язык всех сервисов | быстрый старт, один язык для сервисов, тестов и демо-скриптов |
+| **FastAPI** | HTTP-слой | валидация через Pydantic, соответствие OpenAPI-контрактам, async-эндпоинты |
+| **SQLite** | хранилище | у каждого сервиса отдельный файл `data/<service>.db`; не нужен Docker/СУБД для проверки |
+| **httpx (ASGI)** | синхронные вызовы | реальный HTTP-контракт между сервисами без сетевых портов |
+| **in-memory EventBus** | брокер | лаборатория разрешает in-memory-брокер; семантика at-least-once и ключ `orderId` сохранены |
+| **pytest + pytest-asyncio** | тесты | unit- и интеграционные сценарии через Gateway |
+| **Docker Compose** | запуск | опционально поднимает весь демо-стенд одной командой |
+
+### Реализованные сервисы (5 из 5)
+
+| Сервис | Что реализовано | Хранилище |
+|---|---|---|
+| `catalog-service` | рестораны, меню, стоп-лист, `POST /internal/v1/menu/validate` | `data/catalog.db` |
+| `order-service` | заказы, промокоды, статусы, сага, `pickup` | `data/order.db` |
+| `payment-service` | платежи, возвраты, webhook провайдера | `data/payment.db` |
+| `delivery-service` | назначение курьера, трекинг, действия курьера | `data/delivery.db` |
+| `notification-service` | журнал уведомлений и ручная отправка | `data/notification.db` |
+| API Gateway | маршрутизация `/api/v1/**` на сервисы | — |
+
+### Взаимодействия: реальные и замоканные
+
+**Реальные сервисы и реальные вызовы:**
+
+- `order → catalog`: `POST /internal/v1/menu/validate`;
+- `order → payment`: `POST /internal/v1/payments` и возврат;
+- `delivery → order`: `GET /internal/v1/orders/{id}/pickup`;
+- события `order.*`, `payment.*`, `delivery.*` через `EventBus`.
+
+**Моки/заглушки (как разрешено в ЛР4):**
+
+- **Kafka** заменена in-memory `EventBus` (at-least-once, дедупликация по `eventId`);
+- **ЮKassa** — webhook `POST /api/v1/payments/provider/webhook` с подписью `demo-secret`;
+- **FCM / SMS.ru** — запись в журнал `notifications` вместо реальной отправки;
+- **Keycloak** — в демо не включён, роли не проверяются; контракты и схема auth остались в ЛР3;
+- **Kong** — минимальный FastAPI-прокси, повторяющий маршрутизацию;
+- **Яндекс.Карты** — ETA считается фиксированным (30 минут), внешний сервис не вызывается.
+
+### Запуск
+
+```bash
+python -m pip install -r requirements.txt
+python run.py
+# http://localhost:8080/health
+```
+
+Полная автоматическая демонстрация трёх сценариев:
+
+```bash
+python -m services.demo
+```
+
+Скрипт пересоздаёт `./data` (чистая демонстрация) и печатает статусы заказов.
+
+Ожидаемый вывод:
+
+```text
+=== 1. Успешный сценарий ===
+после оплаты: PAID
+после order.ready: COURIER_ASSIGNED
+после доставки: DELIVERED
+
+=== 2. Отказ оплаты и компенсация ===
+после payment.failed: CANCELLED
+
+=== 3. Нет курьера: возврат денег ===
+после delivery.assignment_failed: REFUNDED
+статус платежа: REFUNDED
+```
+
+Запуск через Docker Compose:
+
+```bash
+docker compose up --build
+```
+
+> Требуется запущенный Docker Desktop. Если он недоступен, используйте `python run.py`.
+
+Один контейнер поднимает все 5 сервисов, Gateway и брокер; SQLite-файлы лежат в `./data`. Для продакшена сервисы выносятся в отдельные контейнеры и получают реальный брокер — контракты и код от этого не меняются.
+
+### Сценарии
+
+| Сценарий | Что проверяет | Ожидаемый результат |
+|---|---|---|
+| **Happy path** | заказ → оплата → принятие рестораном → курьер → доставка | `DELIVERED`, уведомления в журнале |
+| **Отказ оплаты** | `payment.failed` → `order.cancelled` → откат промокода | `CANCELLED`, `used_count` восстановлен |
+| **Нет курьера** | `delivery.assignment_failed` → возврат | `REFUNDED`, платёж `REFUNDED`, промокод откатан |
+| **Идемпотентность** | повтор с тем же `Idempotency-Key` | тот же заказ; другое тело → `409` |
+| **Стоп-лист** | недоступная позиция | `409 MENU_ITEM_UNAVAILABLE` |
+
+Подробные шаги и curl-примеры: [`docs/demo-scenarios.md`](docs/demo-scenarios.md).
+
+### Тесты
+
+```bash
+python -m pytest
+```
+
+Покрыто: happy path через Gateway, отказ оплаты, отсутствие курьера, идемпотентность, единая модель ошибок, расчёт промокодов, стоп-лист, закрытость `/internal/**` от Gateway.
+Ожидаемый результат: **10 passed**.
+
+### Postman
+
+Коллекция: [`postman/FoodFlow_LR4.postman_collection.json`](postman/FoodFlow_LR4.postman_collection.json).
+Переменные `orderId`, `paymentId`, `deliveryId` заполняются тестовыми скриптами автоматически.
+
+### Структура реализации
+
+```text
+services/
+├── common/            # ошибки Problem, БД, идемпотентность, события, HTTP-клиенты
+├── catalog/           # каталог и проверка меню
+├── order/             # заказы, промокоды, сага
+├── payment/           # платежи, возвраты, webhook
+├── delivery/          # курьеры, назначение, трекинг
+├── notification/      # журнал уведомлений
+├── gateway/           # маршрутизация /api/v1/**
+├── runtime.py         # сборка 5 сервисов, брокера и Gateway
+├── host.py            # ASGI-приложение для uvicorn
+└── demo.py            # три демонстрационных сценария
+tests/                 # 10 тестов
+mocks/                 # заметки о замоканных компонентах
+data/                  # SQLite-файлы (создаются при запуске)
+```
+
+### Отличия демо от production-схемы ЛР3
+
+- Kafka заменена in-memory-брокером, outbox-таблица не нужна для одного процесса;
+- SQLite вместо PostgreSQL, но у каждого сервиса своя БД и схема;
+- Keycloak и проверка ролей не включены в демо;
+- вебхук ЮKassa подписывается тестовым секретом;
+- вместо реальных FCM/SMS и карт — журнал и фиксированный ETA.
+
+Все контракты, границы сервисов и сценарии саги при этом сохранены.
+
+---
 
 ## Состав репозитория
 
 ```text
 microservices-lab3/
-├── README.md                     # отчёт: шаги 1–4, таблицы, ссылки на схемы
+├── README.md                     # отчёт ЛР3 + инструкция ЛР4
 ├── .redocly.yaml                 # конфигурация линтера OpenAPI
+├── requirements.txt              # зависимости Python
+├── run.py                        # запуск демо-стенда
+├── Dockerfile
+├── docker-compose.yml
+├── services/                     # реализация 5 сервисов + Gateway (ЛР4)
+├── tests/                         # unit- и интеграционные тесты
+├── postman/                      # коллекция запросов
+├── mocks/                        # описание заглушек
 ├── docs/
-│   ├── architecture.drawio       # исходник схем (3 страницы: архитектура + 2 sequence)
+│   ├── architecture.drawio       # исходник схем (3 страницы)
 │   ├── architecture.png          # архитектурная схема контейнеров
 │   ├── sequence-success.png      # успешный сквозной сценарий
-│   ├── sequence-failure.png      # тот же сценарий со сбоем и компенсациями
-│   └── _tools/gen_diagrams.py    # скрипт генерации PNG и drawio (для воспроизводимости)
+│   ├── sequence-failure.png      # сценарий со сбоем и компенсациями
+│   ├── demo-scenarios.md         # сценарии ЛР4
+│   └── _tools/gen_diagrams.py    # генерация PNG и drawio
 └── api/
     ├── catalog-service.yaml
     ├── order-service.yaml
@@ -24,7 +175,9 @@ microservices-lab3/
     └── notification-service.yaml
 ```
 
-Быстрые ссылки: [архитектура](docs/architecture.png) · [успешный сценарий](docs/sequence-success.png) · [сбой и компенсации](docs/sequence-failure.png) · [OpenAPI](#9-контракты-api).
+Быстрые ссылки: [архитектура](docs/architecture.png) · [успешный сценарий](docs/sequence-success.png) · [сбой и компенсации](docs/sequence-failure.png) · [сценарии ЛР4](docs/demo-scenarios.md) · [OpenAPI](#9-контракты-api).
+
+> Ниже — проектная часть ЛР3: предметная область, границы сервисов, схемы, сага и контракты.
 
 ---
 

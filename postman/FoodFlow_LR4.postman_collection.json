@@ -1,0 +1,529 @@
+{
+  "info": {
+    "name": "FoodFlow — ЛР4 (микросервисы)",
+    "description": "Запросы через API Gateway. happy path, отказ оплаты, проверка статусов.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "restaurantId",
+      "value": "8f14e45f-ea1d-4c1a-9f0b-2b7f1c3d4e5a"
+    },
+    {
+      "key": "orderId",
+      "value": ""
+    },
+    {
+      "key": "paymentId",
+      "value": ""
+    },
+    {
+      "key": "deliveryId",
+      "value": ""
+    },
+    {
+      "key": "customerId",
+      "value": "00000000-0000-0000-0000-000000000001"
+    }
+  ],
+  "item": [
+    {
+      "name": "01. Каталог",
+      "item": [
+        {
+          "name": "Список ресторанов",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/restaurants",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "restaurants"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "if (body.items.length) pm.collectionVariables.set('restaurantId', body.items[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Меню ресторана",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/restaurants/{{restaurantId}}/menu",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "restaurants",
+                "{{restaurantId}}",
+                "menu"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "02. Happy path",
+      "item": [
+        {
+          "name": "1. Создать заказ",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Customer-Id",
+                "value": "{{customerId}}"
+              },
+              {
+                "key": "X-Customer-Name",
+                "value": "Postman"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"restaurantId\": \"{{restaurantId}}\",\n  \"items\": [\n    {\"menuItemId\": 101, \"quantity\": 2},\n    {\"menuItemId\": 103, \"quantity\": 1}\n  ],\n  \"deliveryAddress\": {\n    \"city\": \"Москва\",\n    \"street\": \"Тверская\",\n    \"house\": \"12\",\n    \"apartment\": \"45\",\n    \"lat\": 55.7558,\n    \"lon\": 37.6173\n  },\n  \"customerPhone\": \"+79990001122\",\n  \"promoCode\": \"WELCOME300\",\n  \"paymentMethod\": \"CARD\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('orderId', body.id);",
+                  "pm.collectionVariables.set('paymentId', body.paymentId);",
+                  "console.log('order', body.number, 'total', body.amounts.total);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2. Webhook: оплата прошла",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Provider-Signature",
+                "value": "demo-secret"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"providerEventId\": \"{{$guid}}\",\n  \"event\": \"payment.succeeded\",\n  \"payment\": {\n    \"providerPaymentId\": \"{{paymentId}}\",\n    \"status\": \"SUCCEEDED\",\n    \"amount\": {\"value\": 1349.00, \"currency\": \"RUB\"},\n    \"capturedAt\": \"2026-12-05T10:45:00Z\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payments/provider/webhook",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payments",
+                "provider",
+                "webhook"
+              ]
+            }
+          }
+        },
+        {
+          "name": "3. Ресторан принимает заказ",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/orders/{{orderId}}/accept",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{orderId}}",
+                "accept"
+              ]
+            }
+          }
+        },
+        {
+          "name": "4. Заказ готов",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/orders/{{orderId}}/ready",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{orderId}}",
+                "ready"
+              ]
+            }
+          }
+        },
+        {
+          "name": "5. Назначения курьера",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/courier/assignments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "courier",
+                "assignments"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const items = pm.response.json();",
+                  "pm.test('есть назначение', () => pm.expect(items.length).to.be.above(0));",
+                  "if (items.length) pm.collectionVariables.set('deliveryId', items[0].deliveryId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "6. Курьер принял / забрал / доставил",
+          "item": [
+            {
+              "name": "accept",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/courier/assignments/{{deliveryId}}/accept",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "courier",
+                    "assignments",
+                    "{{deliveryId}}",
+                    "accept"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "pickup",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/courier/assignments/{{deliveryId}}/pickup",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "courier",
+                    "assignments",
+                    "{{deliveryId}}",
+                    "pickup"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "complete",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"deliveryCode\": \"4821\"}"
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/api/v1/courier/assignments/{{deliveryId}}/complete",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "v1",
+                    "courier",
+                    "assignments",
+                    "{{deliveryId}}",
+                    "complete"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "7. Статус заказа",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{orderId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('DELIVERED', () => pm.expect(pm.response.json().status).to.eql('DELIVERED'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03. Отказ оплаты",
+      "item": [
+        {
+          "name": "1. Создать заказ (другой клиент)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "X-Customer-Id",
+                "value": "00000000-0000-0000-0000-000000000002"
+              },
+              {
+                "key": "X-Customer-Name",
+                "value": "Postman"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"restaurantId\": \"{{restaurantId}}\",\n  \"items\": [{\"menuItemId\": 101, \"quantity\": 1}],\n  \"deliveryAddress\": {\"city\": \"Москва\", \"street\": \"Тверская\", \"house\": \"12\", \"lat\": 55.7558, \"lon\": 37.6173},\n  \"customerPhone\": \"+79990001122\",\n  \"promoCode\": \"WELCOME300\",\n  \"paymentMethod\": \"CARD\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('orderId', body.id);",
+                  "pm.collectionVariables.set('paymentId', body.paymentId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2. Webhook: оплата отклонена",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Provider-Signature",
+                "value": "demo-secret"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"providerEventId\": \"{{$guid}}\",\n  \"event\": \"payment.canceled\",\n  \"payment\": {\n    \"providerPaymentId\": \"{{paymentId}}\",\n    \"status\": \"CANCELED\",\n    \"amount\": {\"value\": 739.00, \"currency\": \"RUB\"}\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payments/provider/webhook",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payments",
+                "provider",
+                "webhook"
+              ]
+            }
+          }
+        },
+        {
+          "name": "3. Статус заказа — CANCELLED",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/orders/{{orderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "orders",
+                "{{orderId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('CANCELLED', () => pm.expect(pm.response.json().status).to.eql('CANCELLED'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04. Журнал уведомлений",
+      "item": [
+        {
+          "name": "Все уведомления",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications?size=50",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "notifications"
+              ],
+              "query": [
+                {
+                  "key": "size",
+                  "value": "50"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

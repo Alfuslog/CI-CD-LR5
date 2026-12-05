@@ -7,6 +7,11 @@ Thumbs.db
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# Local demo data
+data/*.db
+data/*.db-*
 
 # Node (если позже появятся инструменты линтинга)
 node_modules/
