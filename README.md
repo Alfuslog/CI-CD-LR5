@@ -21,8 +21,7 @@ microservices-lab3/
     ├── order-service.yaml
     ├── payment-service.yaml
     ├── delivery-service.yaml
-    ├── notification-service.yaml
-    └── promo-service.yaml
+    └── notification-service.yaml
 ```
 
 Быстрые ссылки: [архитектура](docs/architecture.png) · [успешный сценарий](docs/sequence-success.png) · [сбой и компенсации](docs/sequence-failure.png) · [OpenAPI](#9-контракты-api).
@@ -33,13 +32,13 @@ microservices-lab3/
 
 ### 1.1. Что делает система
 
-FoodFlow — платформа доставки еды, которая связывает клиентов, рестораны и курьеров. Клиент выбирает ресторан и блюда, оформляет и оплачивает заказ, наблюдает за его статусом и местоположением курьера. Ресторан принимает заказ, готовит его и отмечает готовность к выдаче. Курьер получает назначение, забирает заказ и подтверждает доставку. Платформа автоматически подбирает курьера, проводит платёж, начисляет баллы лояльности и отправляет уведомления. Спорные ситуации (нет курьера, отказ ресторана, сбой оплаты) обрабатываются сагой с возвратом денег и освобождением промокода.
+FoodFlow — платформа доставки еды, которая связывает клиентов, рестораны и курьеров. Клиент выбирает ресторан и блюда, оформляет и оплачивает заказ, наблюдает за его статусом и местоположением курьера. Ресторан принимает заказ, готовит его и отмечает готовность к выдаче. Курьер получает назначение, забирает заказ и подтверждает доставку. Платформа подбирает курьера, проводит платёж и отправляет уведомления. Спорные ситуации (нет курьера, отказ ресторана, сбой оплаты) обрабатываются сагой с возвратом денег.
 
 ### 1.2. Акторы
 
 | Актор | Что делает в системе |
 |---|---|
-| **Клиент** | Выбирает ресторан и блюда, оформляет заказ, оплачивает, отслеживает доставку, применяет промокод, копит баллы |
+| **Клиент** | Выбирает ресторан и блюда, оформляет заказ, оплачивает, отслеживает доставку, применяет промокод |
 | **Ресторан** | Ведёт меню и стоп-лист, принимает/отклоняет заказы, отмечает готовность |
 | **Курьер** | Принимает назначения, обновляет геопозицию, подтверждает получение и доставку |
 | **Оператор поддержки** | Разбирает проблемные заказы, повторяет уведомления, инициирует возвраты |
@@ -54,14 +53,14 @@ FoodFlow — платформа доставки еды, которая связ
 2. Как **клиент**, я хочу оплатить заказ онлайн, чтобы не рассчитываться с курьером наличными.
 3. Как **клиент**, я хочу видеть статус и местоположение курьера, чтобы понимать, когда придёт заказ.
 4. Как **клиент**, я хочу применить промокод и видеть скидку до оплаты, чтобы не переплачивать.
-5. Как **клиент**, я хочу получать баллы за заказы, чтобы тратить их на следующие доставки.
+5. Как **клиент**, я хочу отменить заказ до его принятия рестораном, чтобы исправить ошибку.
 6. Как **ресторан**, я хочу принимать или отклонять заказы и отмечать их готовность, чтобы управлять загрузкой кухни.
 7. Как **курьер**, я хочу получать назначения рядом с собой и подтверждать доставку, чтобы выполнять несколько заказов за смену.
 8. Как **оператор**, я хочу видеть заказы без курьера и с ошибками оплаты, чтобы вмешаться до жалобы клиента.
 
 ### 1.4. Ключевой сквозной сценарий (для саги)
 
-**«Оформление заказа, оплата и назначение курьера»** — затрагивает 6 сервисов: `order`, `catalog`, `promo`, `payment`, `delivery`, `notification`. Успешный путь и сбой на шаге назначения курьера описаны в разделе 6 и на диаграммах последовательности.
+**«Оформление заказа, оплата и назначение курьера»** — затрагивает 5 сервисов: `order`, `catalog`, `payment`, `delivery`, `notification`. Успешный путь и сбой на шаге назначения курьера описаны в разделе 6 и на диаграммах последовательности.
 
 ---
 
@@ -84,13 +83,8 @@ FoodFlow — платформа доставки еды, которая связ
 | `ЗаказДоставлен` | Курьер подтвердил вручение заказа |
 | `ДоставкаНеУдалась` | Доставить не получилось (клиент недоступен, курьер сломался) |
 | `КурьерНеНайден` | За отведённое время свободный курьер не назначен |
-| `ПромокодЗарезервирован` | Скидка удержана за заказом на 15 минут |
-| `ПромокодОсвобождён` | Резерв снят после отмены или истечения оплаты |
-| `БаллыНачислены` | На бонусный счёт клиента зачислены баллы |
+| `ПромокодПрименён` | К заказу применена скидка; зафиксировано использование кода |
 | `УведомлениеОтправлено` | Сообщение передано провайдеру |
-| `МенюОбновлено` | Изменился состав или цены меню ресторана |
-
-События сгруппированы вокруг будущих контекстов: каталог, заказы, платежи, доставка, промо/лояльность, уведомления.
 
 ### 2.2. Ограниченные контексты и глоссарии
 
@@ -102,7 +96,6 @@ FoodFlow — платформа доставки еды, которая связ
 | Блюдо | Позиция меню с ценой, весом, составом и признаком доступности |
 | Меню | Упорядоченный набор категорий и блюд конкретного ресторана |
 | Стоп-лист | Временно недоступные блюда (закончились ингредиенты) |
-| Зона доставки | Область, в которую ресторан готов доставлять |
 
 #### Заказы (`orders`)
 
@@ -110,9 +103,9 @@ FoodFlow — платформа доставки еды, которая связ
 |---|---|
 | Заказ | Обязательство ресторана приготовить и передать набор блюд по фиксированной цене |
 | Позиция заказа | Блюдо, количество и цена, зафиксированная в момент оформления |
-| Корзина | Черновик заказа до нажатия «Оформить» |
 | Статус заказа | Состояние саги: от `PENDING_PAYMENT` до `DELIVERED`/`REFUNDED` |
-| Истечение оплаты | Момент, после которого неоплаченный заказ отменяется |
+| Промокод | Правило скидки (процент или фиксированная сумма) с лимитом использований |
+| Использование промокода | Факт применения кода к конкретному заказу; откатывается при отмене |
 
 #### Платежи (`payments`)
 
@@ -120,7 +113,6 @@ FoodFlow — платформа доставки еды, которая связ
 |---|---|
 | Платёж | Попытка списания денег по заказу через внешний шлюз |
 | Возврат | Компенсирующая операция по ранее успешному платежу |
-| Чек | Фискальный документ, привязанный к платежу |
 | Платёжная ссылка | URL hosted-страницы провайдера, куда уходит клиент |
 | Идемпотентность платежа | Повтор запроса с тем же ключом не создаёт второе списание |
 
@@ -130,19 +122,8 @@ FoodFlow — платформа доставки еды, которая связ
 |---|---|
 | Доставка | Поручение курьеру забрать заказ и вручить клиенту |
 | Назначение | Связка «доставка — курьер» в конкретный момент времени |
-| Смена | Интервал, когда курьер доступен для назначений |
 | Точка трекинга | Координаты курьера с меткой времени |
 | ETA | Ожидаемое время прибытия курьера к клиенту |
-
-#### Промо и лояльность (`promo`)
-
-| Термин | Значение в этом контексте |
-|---|---|
-| Промокод | Правило скидки с лимитом использований и сроком действия |
-| Резерв промокода | Временное удержание скидки за заказом до оплаты |
-| Балльный счёт | Баланс баллов клиента и его уровень |
-| Транзакция баллов | Начисление, списание или откат баллов |
-| Лимит использования | Максимум применений промокода всего или одним клиентом |
 
 #### Уведомления (`notifications`)
 
@@ -164,29 +145,29 @@ FoodFlow — платформа доставки еды, которая связ
 | Поле | Значение |
 |---|---|
 | **Ответственность** | Хранит рестораны, меню, цены и стоп-листы; отдаёт каталог клиентам и проверяет доступность позиций для заказов |
-| **Владеет данными** | `Restaurant`, `Menu`, `MenuCategory`, `MenuItem`, `StopList`, `DeliveryZone` |
-| **Предоставляет** | REST: `GET /api/v1/restaurants`, `GET /api/v1/restaurants/{id}`, `GET /api/v1/restaurants/{id}/menu`, `POST /internal/v1/menu/validate`, `GET /internal/v1/menu-items/{id}`. События: `catalog.menu_updated`, `catalog.item_unavailable` |
-| **Зависит от** | Синхронно — ни от кого (лист в графе вызовов). Асинхронно — публикует события для кэшей order-service и поискового индексатора |
-| **Нефункциональные требования** | 500 RPS на чтение, p95 ≤ 80 мс, доступность 99,95 %, кэш Redis на 60 секунд, поиск через Elasticsearch |
-| **Обоснование границы** | Читается в 100 раз чаще, чем оформляются заказы: отдельное масштабирование и кэширование. Данные меняются редко и принадлежат только каталогу; заказы хранят снимок цен, а не ссылку на текущее меню |
+| **Владеет данными** | `Restaurant`, `MenuCategory`, `MenuItem`, `StopList` |
+| **Предоставляет** | REST: `GET /api/v1/restaurants`, `GET /api/v1/restaurants/{id}`, `GET /api/v1/restaurants/{id}/menu`, `POST /internal/v1/menu/validate`, `GET /internal/v1/menu-items/{id}` |
+| **Зависит от** | Синхронно — ни от кого. Асинхронных событий не публикует: каталог обновляется редко, кэш и поиск живут в PostgreSQL |
+| **Нефункциональные требования** | 500 RPS на чтение, p95 ≤ 100 мс, доступность 99,95 %, чтение с реплики, поиск по индексу `pg_trgm` |
+| **Обоснование границы** | Читается в 100 раз чаще, чем оформляются заказы: отдельное масштабирование и реплика. Данные меняются редко; заказы хранят снимок цен, а не ссылку на текущее меню |
 
 #### `order-service`
 
 | Поле | Значение |
 |---|---|
-| **Ответственность** | Владеет заказом и его жизненным циклом; оркестрирует сагу «заказ → оплата → доставка», вызывает каталог, промо и платежи |
-| **Владеет данными** | `Order`, `OrderItem`, `Cart`, `OrderStatusHistory`, `ProcessedEvent`, `Outbox` |
+| **Ответственность** | Владеет заказом и его жизненным циклом; оркестрирует сагу «заказ → оплата → доставка»; хранит простой справочник промокодов |
+| **Владеет данными** | `Order`, `OrderItem`, `OrderStatusHistory`, `PromoCode`, `PromoUsage`, `ProcessedEvent`, `Outbox` |
 | **Предоставляет** | REST: создание/просмотр/отмена заказа, действия ресторана (`accept`, `reject`, `ready`), `GET /internal/v1/orders/{id}/pickup`. События: `order.created`, `order.accepted`, `order.rejected`, `order.ready`, `order.cancelled`, `order.completed` |
-| **Зависит от** | Синхронно: `catalog` (проверка меню), `promo` (резерв скидки), `payment` (создание платежа и возврат). Асинхронно: подписан на `payment.*`, `delivery.*`; публикует `order.*` |
+| **Зависит от** | Синхронно: `catalog` (проверка меню), `payment` (создание платежа и возврат). Асинхронно: подписан на `payment.*`, `delivery.*`; публикует `order.*` |
 | **Нефункциональные требования** | 50 RPS на создание, p95 ≤ 300 мс без учёта внешнего шлюза, доступность 99,99 %, строгая согласованность внутри своей БД |
-| **Обоснование границы** | Ядро бизнеса с собственной сложной логикой статусов и компенсаций. Объединение с платежами или доставкой смешало бы разные требования к аудиту, нагрузке и частоте изменений |
+| **Обоснование границы** | Ядро бизнеса с собственной логикой статусов и компенсаций. Промокоды не вынесены отдельно: две таблицы и локальная транзакция дешевле, чем ещё один сервис, sync-вызов и распределённый резерв |
 
 #### `payment-service`
 
 | Поле | Значение |
 |---|---|
 | **Ответственность** | Создаёт платежи, принимает результат от ЮKassa, выполняет возвраты и ведёт аудит финансовых операций |
-| **Владеет данными** | `Payment`, `Refund`, `Receipt`, `ProviderEvent` |
+| **Владеет данными** | `Payment`, `Refund`, `ProviderEvent` |
 | **Предоставляет** | REST: `POST /internal/v1/payments`, `GET /internal/v1/payments/{id}`, `POST /internal/v1/payments/{id}/refunds`, `GET /api/v1/payments/{id}`, webhook провайдера. События: `payment.completed`, `payment.failed`, `payment.refunded` |
 | **Зависит от** | Внешний платёжный шлюз ЮKassa (HTTPS). Асинхронно публикует события в топик `payments` |
 | **Нефункциональные требования** | 30 RPS, p95 ≤ 500 мс с учётом шлюза, доступность 99,99 %, полный аудит, PCI DSS не затрагивается (hosted page) |
@@ -197,46 +178,46 @@ FoodFlow — платформа доставки еды, которая связ
 | Поле | Значение |
 |---|---|
 | **Ответственность** | Подбирает курьера, ведёт назначения, принимает геопозицию и подтверждения, рассчитывает ETA |
-| **Владеет данными** | `Delivery`, `Assignment`, `Courier`, `CourierShift`, `TrackingPoint` |
+| **Владеет данными** | `Delivery`, `Courier`, `TrackingPoint` |
 | **Предоставляет** | REST: трекинг для клиента, назначения и действия курьера, обновление геопозиции, внутреннее создание доставки. События: `delivery.courier_assigned`, `delivery.picked_up`, `delivery.completed`, `delivery.failed`, `delivery.assignment_failed` |
 | **Зависит от** | Синхронно: `order` (`/internal/v1/orders/{id}/pickup`), Яндекс.Карты (маршрут и ETA). Асинхронно: подписан на `order.ready`, `order.cancelled` |
 | **Нефункциональные требования** | 20 RPS на операции, до 400 обновлений геопозиции в секунду (2 000 курьеров × раз в 5 с), p95 ≤ 150 мс, доступность 99,95 % |
 | **Обоснование границы** | Собственная гео-логика и высокочастотные обновления координат. Нагрузка на трекинг на порядки выше, чем на заказы; выделение позволяет масштабировать сервис отдельно |
-
-#### `promo-service`
-
-| Поле | Значение |
-|---|---|
-| **Ответственность** | Проверяет и резервирует промокоды, ведёт лимиты, начисляет и списывает баллы лояльности |
-| **Владеет данными** | `PromoCode`, `PromoReservation`, `PromoUsage`, `LoyaltyAccount`, `PointsTransaction` |
-| **Предоставляет** | REST: `POST /internal/v1/promo-codes/validate`, `release`, `commit`, баланс и история баллов. События: `promo.released`, `loyalty.points_accrued` |
-| **Зависит от** | Асинхронно: подписан на `order.completed`, `order.cancelled`, команду `promo.release_requested` |
-| **Нефункциональные требования** | 40 RPS, p95 ≤ 100 мс, доступность 99,9 %, защита от гонок при лимитированных промокодах |
-| **Обоснование границы** | Правила скидок и лояльности меняются чаще заказов, имеют собственные лимиты и требуют атомарного резерва. Внутри order-service это увеличило бы сложность и связало бы релизы |
 
 #### `notification-service`
 
 | Поле | Значение |
 |---|---|
 | **Ответственность** | Отправляет email, SMS и push по событиям заказов, оплат и доставки; ведёт журнал отправок |
-| **Владеет данными** | `Notification`, `Template`, `DeliveryAttempt` |
-| **Предоставляет** | REST: история и детали отправок, ручная отправка, шаблоны. События: `notification.sent`, `notification.failed` |
+| **Владеет данными** | `Notification`, `Template` |
+| **Предоставляет** | REST: история и детали отправок, ручная отправка. Событий не публикует — только потребляет |
 | **Зависит от** | Внешние FCM и SMS.ru (HTTPS). Асинхронно: подписан на `order.*`, `payment.*`, `delivery.*` |
 | **Нефункциональные требования** | До 200 сообщений/с, p95 постановки в очередь ≤ 100 мс, доступность 99,9 %, at-least-once, ретраи и DLQ |
 | **Обоснование границы** | Сбой уведомлений не должен ломать покупку. Разные каналы и шаблоны имеют собственную нагрузку и интеграции; сервис масштабируется независимо |
 
 > **Авторизация:** отдельный `user-service` не пишется — используется Keycloak (OAuth 2.0 / OpenID Connect). API Gateway проверяет JWT и роли `client`, `restaurant`, `courier`, `support`, `admin`.
 
-### 3.2. Отвергнутые варианты разбиения
+### 3.2. Промокоды: почему без отдельного сервиса
+
+Промокод — это правило расчёта скидки, а не самостоятельная бизнес-возможность. Ему не нужны отдельная нагрузка, свой релизный цикл или внешняя интеграция. Поэтому в БД `order-service` всего две таблицы:
+
+| Таблица | Поля | Назначение |
+|---|---|---|
+| `promo_code` | `id`, `code` (unique), `discount_type` (`PERCENT`/`FIXED`), `value`, `min_order_total`, `valid_from`, `valid_until`, `usage_limit`, `used_count`, `active` | Правило скидки и общий лимит использований |
+| `promo_usage` | `id`, `promo_code_id` (FK), `order_id` (FK, unique), `customer_id`, `used_at` | Кто и по какому заказу применил код; защита от повторного использования |
+
+**Поток:** при создании заказа order-service в одной транзакции проверяет код, считает скидку, вставляет `promo_usage` и увеличивает `used_count`. При отмене заказа в той же транзакции удаляет `promo_usage` и уменьшает `used_count`. Резервов на 15 минут, TTL, отдельных событий и программы лояльности нет — это и был «жир», который убран.
+
+### 3.3. Отвергнутые варианты разбиения
 
 | Вариант | Почему отказались |
 |---|---|
+| **Отдельный `promo-service`** | Две небольшие таблицы (`promo_code`, `promo_usage`), низкая нагрузка, нет собственной бизнес-возможности вне расчёта заказа. Отдельный сервис добавил бы sync-вызов, резерв скидки и ещё одну распределённую транзакцию — лишняя сложность без пользы |
 | **Объединить `order-service` и `payment-service`** | У платежей отдельный аудит, интеграция с внешним шлюзом и другие требования безопасности. Сбой или релиз платежей не должен останавливать заказы |
-| **Отдельный `restaurant-service`** | Управление меню, стоп-листом и зоной доставки — это каталог. Ресторан работает с заказами через `order-service`, отдельный сервис дублировал бы данные и добавил лишний синхронный вызов |
-| **Отдельный `cart-service`** | Корзина — короткоживущее состояние заказа без собственных бизнес-правил. Отдельный сервис стал бы «сервисом на таблицу» и распределённым монолитом |
-| **Отдельный `tracking-service`** | Трекинг тесно связан с назначением и статусом доставки. Выделение добавило бы синхронные вызовы на каждое обновление координат; при росте нагрузки его можно вынести позже |
+| **Отдельный `restaurant-service`** | Управление меню и стоп-листом — это каталог. Ресторан работает с заказами через `order-service`; отдельный сервис дублировал бы данные |
+| **Отдельный `tracking-service`** | Трекинг тесно связан с назначением и статусом доставки. Выделение добавило бы синхронные вызовы на каждое обновление координат |
 | **Уведомления внутри `order-service`** | Медленный SMS/push-провайдер увеличил бы время ответа заказа. Падение уведомлений не должно откатывать оплату |
-| **Общая БД на несколько сервисов** | Запрещено заданием и приводит к связанным изменениям схемы: изменение таблицы ломает все сервисы-читатели. У каждого сервиса своя БД |
+| **Общая БД на несколько сервисов** | Запрещено заданием и приводит к связанным изменениям схемы. У каждого сервиса своя БД |
 
 ---
 
@@ -244,21 +225,23 @@ FoodFlow — платформа доставки еды, которая связ
 
 | Компонент | Кто использует | Обоснование именно для этих сервисов |
 |---|---|---|
-| **PostgreSQL 16** (отдельная БД/схема на сервис) | catalog, order, payment, delivery, promo | Нужны транзакции, внешние ключи и строгая схема: заказ и его позиции, платёж и возвраты, резерв промокода, назначение курьера. Для delivery дополнительно PostGIS-подобная работа с координатами |
-| **Redis 7** | catalog, order, delivery | Кэш меню и ресторанов (снижает p95 каталога), хранение ключей идемпотентности заказов, GEO-индекс курьеров и короткие блокировки назначения. TTL используется для ключей и блокировок; резервы промокодов лежат в PostgreSQL с полем `expires_at` |
-| **Elasticsearch 8** | catalog | Полнотекстовый поиск по названиям ресторанов и блюд, фасетные фильтры по кухне, городу и рейтингу. PostgreSQL `LIKE` не даёт нужного качества и скорости на большом меню |
-| **MongoDB 7** | notification | Журнал отправок по разным каналам имеет неоднородную структуру (email, SMS, push) и быстро растёт. Документная схема позволяет добавлять поля без миграций |
-| **Apache Kafka 3.7** | order, payment, delivery, notification, promo | Доменные события читают несколько независимых подписчиков. Нужны повторное чтение, порядок событий по ключу `orderId` и буфер при недоступности потребителя. Один топик `orders` обслуживает delivery, promo и notification |
-| **API Gateway (Kong 3.7)** | вход для клиента, ресторана и курьера | Единая точка входа, маршрутизация по сервисам, проверка JWT через Keycloak, rate limiting и снятие метрик. Плагины Kong дают это конфигурацией, без написания собственного шлюза |
+| **PostgreSQL 16** (отдельная БД на сервис) | catalog, order, payment, delivery, notification | Нужны транзакции, внешние ключи и строгая схема: заказ и позиции, промокоды, платёж и возврат, назначение курьера, журнал уведомлений. Каталог читается с реплики, поиск — по индексу `pg_trgm` |
+| **Apache Kafka 3.7** | order, payment, delivery, notification | Доменные события читают несколько независимых подписчиков. Нужны повторное чтение, порядок по ключу `orderId` и буфер при недоступности потребителя. Один топик `orders` обслуживает delivery и notification |
+| **API Gateway (Kong 3.7)** | вход для клиента, ресторана и курьера | Единая точка входа, маршрутизация, проверка JWT через Keycloak, rate limiting и метрики — плагинами, без своего кода |
 | **Keycloak 26** | Gateway и все сервисы | OAuth 2.0 / OpenID Connect, роли и client credentials для межсервисных вызовов без собственной реализации авторизации |
-| **MinIO (S3)** | catalog | Фото блюд и ресторанов: объектное хранилище дешевле и удобнее BLOB-полей в PostgreSQL, отдача через CDN |
-| **ЮKassa** (внешний) | payment | Hosted payment page снимает с платформы хранение карточных данных и большую часть требований PCI DSS |
-| **FCM / SMS.ru** (внешние) | notification | Готовые каналы доставки push и SMS; собственные шлюзы не нужны |
-| **Яндекс.Карты** (внешний) | delivery | Геокодинг адресов, построение маршрута и расчёт ETA без собственной картографии |
+| **ЮKassa** (внешний) | payment | Hosted payment page снимает хранение карточных данных и большую часть требований PCI DSS |
+| **FCM / SMS.ru** (внешние) | notification | Готовые каналы доставки push и SMS |
+| **Яндекс.Карты** (внешний) | delivery | Геокодинг адресов, маршрут и ETA без собственной картографии |
 
-**Почему не RabbitMQ:** в системе преобладают события-факты с несколькими независимыми потребителями и потребностью перечитать поток при добавлении нового подписчика. Kafka как лог событий подходит лучше; команда `promo.release_requested` также проходит через Kafka, отдельный брокер не требуется.
+**Что убрано и почему:**
 
-**Изоляция данных:** у каждого сервиса отдельная база (или отдельный logical database в общем кластере PostgreSQL) и отдельная учётная запись. Общих таблиц нет; обмен — только через API и события. Redis разделён по префиксам и logical DB, но не используется как общая база.
+- **Redis** — кэш каталога и гео-индекс курьеров. На этом масштабе хватает реплики PostgreSQL и индексов; кэш можно добавить при росте без изменения контрактов.
+- **Elasticsearch** — полнотекстовый поиск. Для меню достаточно `pg_trgm` / FTS PostgreSQL.
+- **MongoDB** — журнал уведомлений. Структура полей стабильна, PostgreSQL проще и не добавляет второй тип БД.
+- **MinIO** — фото блюд. В контракте хранится только `imageUrl` на внешний CDN; отдельное объектное хранилище в этой работе не требуется.
+- **Сервис лояльности** — баллы и бонусные счета выходят за рамки выбранного сценария; промокоды закрывают потребность в скидке.
+
+**Изоляция данных:** у каждого сервиса отдельная база (или отдельный logical database в общем кластере PostgreSQL) и отдельная учётная запись. Общих таблиц нет; обмен — только через API и события.
 
 ---
 
@@ -269,7 +252,7 @@ FoodFlow — платформа доставки еды, которая связ
 ![Архитектура контейнеров](docs/architecture.png)
 
 Исходник: [`docs/architecture.drawio`](docs/architecture.drawio) (страница «Архитектура контейнеров»).
-Сплошные стрелки — синхронные вызовы, пунктир — события и команды через Kafka.
+Сплошные стрелки — синхронные вызовы, пунктир — события через Kafka.
 
 Краткая схема для GitHub:
 
@@ -282,7 +265,6 @@ flowchart LR
     GW --> DEL[delivery-service]
 
     ORD -->|sync: menu/validate| CAT
-    ORD -->|sync: promo validate| PRO[promo-service]
     ORD -->|sync: payments| PAY[payment-service]
     DEL -->|sync: pickup| ORD
     PAY -->|HTTPS| YK[ЮKassa]
@@ -292,7 +274,6 @@ flowchart LR
     PAY -.->|payment.*| ORD
     ORD -.->|order.ready| DEL
     DEL -.->|delivery.*| ORD
-    ORD -.->|order.*| PRO
     ORD -.->|order.*| NTF
     DEL -.->|delivery.*| NTF
     PAY -.->|payment.*| NTF
@@ -304,7 +285,7 @@ flowchart LR
 
 ![Успешный сценарий](docs/sequence-success.png)
 
-**Сбой на шаге назначения курьера** — тот же сценарий с компенсирующими действиями (возврат, освобождение промокода, уведомления):
+**Сбой на шаге назначения курьера** — тот же сценарий с компенсирующими действиями (возврат, уведомления):
 
 ![Сценарий со сбоем](docs/sequence-failure.png)
 
@@ -321,25 +302,21 @@ flowchart LR
 | 1 | клиент → gateway → catalog | sync | `GET /api/v1/restaurants`, `GET /api/v1/restaurants/{id}/menu` | Просмотр каталога и меню |
 | 2 | клиент → gateway → order | sync | `POST /api/v1/orders` | Создание заказа |
 | 3 | order → catalog | sync | `POST /internal/v1/menu/validate` | Проверить доступность блюд и актуальные цены |
-| 4 | order → promo | sync | `POST /internal/v1/promo-codes/validate` | Проверить промокод и зарезервировать скидку на 15 минут |
-| 5 | order → payment | sync | `POST /internal/v1/payments` | Создать платёж и получить `paymentUrl` |
-| 5a | order → promo | sync | `POST /internal/v1/promo-codes/reservations/{id}/commit` | Подтвердить использование промокода после успешной оплаты |
-| 6 | delivery → order | sync | `GET /internal/v1/orders/{id}/pickup` | Получить адрес ресторана, контакты и состав заказа |
-| 7 | клиент → gateway → delivery | sync | `GET /api/v1/deliveries/{id}/tracking` | Статус доставки и позиция курьера |
-| 8 | payment → order | async | `payment.completed`, `payment.failed` (topic `payments`) | Подтвердить оплату или запустить отмену |
+| 4 | order → payment | sync | `POST /internal/v1/payments` | Создать платёж и получить `paymentUrl` |
+| 5 | delivery → order | sync | `GET /internal/v1/orders/{id}/pickup` | Получить адрес ресторана, контакты и состав заказа |
+| 6 | клиент → gateway → delivery | sync | `GET /api/v1/deliveries/{id}/tracking` | Статус доставки и позиция курьера |
+| 7 | payment → order | async | `payment.completed`, `payment.failed` (topic `payments`) | Подтвердить оплату или запустить отмену |
+| 8 | payment → notification | async | `payment.completed`, `payment.failed`, `payment.refunded` (topic `payments`) | Чек и уведомление о возврате |
 | 9 | order → delivery | async | `order.ready` (topic `orders`) | Создать доставку и назначить курьера |
-| 10 | delivery → order | async | `delivery.courier_assigned`, `delivery.picked_up`, `delivery.completed`, `delivery.failed` (topic `deliveries`) | Двигать статусы заказа |
-| 11 | order → promo | async | `order.completed`, `order.cancelled` (topic `orders`), `promo.release_requested` (topic `promo.commands`) | Начислить баллы или освободить резерв |
+| 10 | delivery → order | async | `delivery.courier_assigned`, `delivery.picked_up`, `delivery.completed`, `delivery.failed`, `delivery.assignment_failed` (topic `deliveries`) | Двигать статусы заказа |
+| 11 | delivery → notification | async | `delivery.*` (topic `deliveries`) | «Курьер назначен», «курьер в пути», «заказ доставлен» |
 | 12 | order → notification | async | `order.*` (topic `orders`) | Письма и push по статусам заказа |
-| 13 | payment → notification | async | `payment.completed`, `payment.failed`, `payment.refunded` (topic `payments`) | Чек и уведомление о возврате |
-| 14 | delivery → notification | async | `delivery.*` (topic `deliveries`) | «Курьер назначен», «курьер в пути», «заказ доставлен» |
-| 15 | promo → order / notification | async | `promo.released`, `loyalty.points_accrued` (topic `promos`) | Подтверждение компенсации и начисления баллов |
 
-Синхронных вызовов в таблице — **8** (пункты 1–7 и 5a), из них между бизнес-сервисами — **5** (3, 4, 5, 5a, 6). Асинхронных — **8 групп событий/команд** (пункты 8–15). Требование «не менее 3 sync и не менее 2 async» выполнено с запасом.
+**Синхронных вызовов — 6**, из них между бизнес-сервисами — **3** (пункты 3, 4, 5). **Асинхронных — 6 групп событий** (пункты 7–12). Промокод проверяется внутри order-service, без отдельного sync-вызова. Требования «≥ 3 sync и ≥ 2 async» выполнены.
 
 ### 6.2. Сага «Заказ → оплата → доставка»
 
-**Участники:** order, catalog, promo, payment, delivery, notification.
+**Участники:** order, catalog, payment, delivery, notification.
 **Ключ порядка:** `orderId` (в Kafka используется как ключ сообщения, поэтому события одного заказа не перемешиваются).
 **Гарантия:** eventual consistency; каждый шаг — локальная транзакция, события публикуются через transactional outbox.
 
@@ -348,30 +325,29 @@ flowchart LR
 | Шаг | Действие | Сервис | Локальная транзакция / результат | Событие |
 |---|---|---|---|---|
 | 1 | Проверка меню и цен | catalog | Возвращает `valid`, `totalAmount`, недоступные позиции | — |
-| 2 | Проверка и резерв промокода | promo | Создаётся `PromoReservation` со сроком 15 минут | — |
-| 3 | Создание заказа | order | `Order` в статусе `PENDING_PAYMENT`, снимок цен и адреса | `order.created` |
+| 2 | Проверка и применение промокода | order | Проверка `promo_code`, запись `promo_usage`, увеличение `used_count` | — |
+| 3 | Создание заказа | order | `Order` в статусе `PENDING_PAYMENT`, снимок цен и адреса, outbox | `order.created` |
 | 4 | Создание платежа | payment | `Payment` в статусе `PENDING`, ссылка на оплату | — |
 | 5 | Клиент оплачивает | ЮKassa → payment | Webhook, `Payment` → `SUCCEEDED` | `payment.completed` |
-| 6 | Заказ оплачен | order | `PAID` → `AWAITING_RESTAURANT`, резерв промокода подтверждается (`commit`) | `order.accepted` после действия ресторана |
-| 7 | Ресторан готовит | order | `ACCEPTED` → `PREPARING` → `READY` | `order.ready` |
-| 8 | Назначение курьера | delivery | Создаётся `Delivery`, подбирается курьер по Redis GEO | `delivery.courier_assigned` |
-| 9 | Получение и доставка | delivery | `PICKED_UP` → `ON_THE_WAY` → `DELIVERED` | `delivery.picked_up`, `delivery.completed` |
-| 10 | Закрытие заказа | order | `DELIVERED`, публикация события | `order.completed` |
-| 11 | Уведомления и баллы | notification, promo | Чек и push клиенту; начисление баллов | `loyalty.points_accrued` |
+| 6 | Заказ оплачен | order | `PAID`; ресторан принимает заказ → `ACCEPTED` | `order.accepted` |
+| 7 | Ресторан готовит | order | `ACCEPTED` → `READY` | `order.ready` |
+| 8 | Назначение курьера | delivery | Создаётся `Delivery`, подбирается курьер SQL-запросом по координатам | `delivery.courier_assigned` |
+| 9 | Получение и доставка | delivery | `PICKED_UP` → `DELIVERED` | `delivery.picked_up`, `delivery.completed` |
+| 10 | Закрытие заказа | order, notification | `DELIVERED`, публикация `order.completed`; чек и push клиенту | `order.completed` |
 
 #### Сбои и компенсации
 
 | Точка сбоя | Что происходит | Компенсация |
 |---|---|---|
 | Каталог недоступен или позиция в стоп-листе | order возвращает `409`, заказ не создаётся | Не требуется: транзакция ещё не начата |
-| Промокод недействителен | order возвращает `409` до создания заказа | Резерв не создаётся |
-| `payment-service` недоступен при создании платежа | Заказ не переходит в оплату | Заказ `CANCELLED`, резерв промокода освобождается |
-| `payment.failed` | order переводит заказ в `CANCELLED` | `promo.release_requested`, уведомление клиенту |
-| Клиент не оплатил 15 минут | Фоновая задача order переводит заказ в `EXPIRED` | Платёж отменяется, резерв промокода освобождается |
-| Ресторан отклонил заказ | Если оплата прошла — запускается возврат | `payment.refunded`, `promo.release_requested`, уведомление |
-| Курьер не найден за 10 минут | delivery публикует `delivery.assignment_failed` | order → `REFUNDING`, возврат в payment, освобождение промокода, уведомление, тикет поддержке |
+| Промокод недействителен | order возвращает `409` до создания заказа | Использование не записывается |
+| `payment-service` недоступен при создании платежа | Заказ не переходит в оплату | Заказ `CANCELLED`, использование промокода откатывается в локальной транзакции |
+| `payment.failed` | order переводит заказ в `CANCELLED` | Откат `promo_usage`, уведомление клиенту |
+| Клиент не оплатил 15 минут | Фоновая задача order переводит заказ в `CANCELLED` | Платёж отменяется, использование промокода откатывается |
+| Ресторан отклонил заказ | Если оплата прошла — запускается возврат | `payment.refunded`, откат промокода, уведомление |
+| Курьер не найден за 10 минут | delivery публикует `delivery.assignment_failed` | order → `REFUNDING`, возврат в payment, откат промокода, уведомление, тикет поддержке |
 | Курьер не смог доставить | delivery публикует `delivery.failed` | Возврат (полный или частичный), уведомление, тикет поддержке |
-| Оплата пришла после истечения заказа | order видит `EXPIRED` и инициирует возврат | `payment.refunded` |
+| Оплата пришла после отмены заказа | order видит `CANCELLED` и инициирует возврат | `payment.refunded` |
 | Событие доставлено дважды | Обработчик проверяет `eventId` в `processed_events` и игнорирует повтор | Идемпотентность, без повторных списаний |
 | Возврат вызван повторно | `Idempotency-Key` возвращает существующий `Refund` | Двойного возврата нет |
 
@@ -380,9 +356,9 @@ flowchart LR
 - **Transactional outbox** — событие и изменение состояния пишутся в одной транзакции, отдельный publisher отправляет их в Kafka (at-least-once).
 - **Идемпотентные потребители** — таблица `processed_events(event_id, consumer)`; повторная доставка не меняет состояние.
 - **Идемпотентные команды** — `Idempotency-Key` для создания заказа, платежа, возврата и ручных уведомлений.
-- **Таймауты и circuit breaker** — синхронные вызовы order → catalog/promo/payment с ограничением времени и размыканием цепи при серии ошибок.
+- **Таймауты и circuit breaker** — синхронные вызовы order → catalog/payment с ограничением времени и размыканием цепи при серии ошибок.
 - **Ретраи с backoff и DLQ** — для обработки событий и отправки уведомлений; после исчерпания попыток сообщение уходит в dead letter queue и создаётся тикет.
-- **Компенсации идемпотентны** — повторный `release` или `refund` не создаёт дубль.
+- **Компенсации идемпотентны** — повторный `refund` не создаёт дубль; откат промокода выполняется в той же транзакции, что и смена статуса заказа.
 
 ---
 
@@ -401,14 +377,14 @@ flowchart LR
 }
 ```
 
-| Событие / команда | Топик | Издатель | Подписчики | Ключ | Схема |
+| Событие | Топик | Издатель | Подписчики | Ключ | Схема |
 |---|---|---|---|---|---|
 | `order.created` | `orders` | order | notification | `orderId` | [OrderEvent](api/order-service.yaml#/components/schemas/OrderEvent) |
 | `order.accepted` | `orders` | order | notification | `orderId` | [OrderEvent](api/order-service.yaml#/components/schemas/OrderEvent) |
-| `order.rejected` | `orders` | order | notification, promo | `orderId` | [OrderEvent](api/order-service.yaml#/components/schemas/OrderEvent) |
+| `order.rejected` | `orders` | order | notification | `orderId` | [OrderEvent](api/order-service.yaml#/components/schemas/OrderEvent) |
 | `order.ready` | `orders` | order | delivery, notification | `orderId` | [OrderEvent](api/order-service.yaml#/components/schemas/OrderEvent) |
-| `order.cancelled` | `orders` | order | delivery, promo, notification | `orderId` | [OrderEvent](api/order-service.yaml#/components/schemas/OrderEvent) |
-| `order.completed` | `orders` | order | promo, notification | `orderId` | [OrderEvent](api/order-service.yaml#/components/schemas/OrderEvent) |
+| `order.cancelled` | `orders` | order | delivery, notification | `orderId` | [OrderEvent](api/order-service.yaml#/components/schemas/OrderEvent) |
+| `order.completed` | `orders` | order | notification | `orderId` | [OrderEvent](api/order-service.yaml#/components/schemas/OrderEvent) |
 | `payment.completed` | `payments` | payment | order, notification | `orderId` | [PaymentEvent](api/payment-service.yaml#/components/schemas/PaymentEvent) |
 | `payment.failed` | `payments` | payment | order, notification | `orderId` | [PaymentEvent](api/payment-service.yaml#/components/schemas/PaymentEvent) |
 | `payment.refunded` | `payments` | payment | order, notification | `orderId` | [PaymentEvent](api/payment-service.yaml#/components/schemas/PaymentEvent) |
@@ -417,13 +393,6 @@ flowchart LR
 | `delivery.completed` | `deliveries` | delivery | order, notification | `orderId` | [DeliveryEvent](api/delivery-service.yaml#/components/schemas/DeliveryEvent) |
 | `delivery.failed` | `deliveries` | delivery | order, notification | `orderId` | [DeliveryEvent](api/delivery-service.yaml#/components/schemas/DeliveryEvent) |
 | `delivery.assignment_failed` | `deliveries` | delivery | order, notification | `orderId` | [DeliveryEvent](api/delivery-service.yaml#/components/schemas/DeliveryEvent) |
-| `promo.release_requested` (команда) | `promo.commands` | order | promo | `orderId` | [PromoReleaseRequested](api/promo-service.yaml#/components/schemas/PromoReleaseRequested) |
-| `promo.released` | `promos` | promo | order, notification | `orderId` | [PromoEvent](api/promo-service.yaml#/components/schemas/PromoEvent) |
-| `loyalty.points_accrued` | `promos` | promo | notification | `customerId` | [PromoEvent](api/promo-service.yaml#/components/schemas/PromoEvent) |
-| `notification.sent` | `notifications` | notification | мониторинг, support | `notificationId` | [NotificationEvent](api/notification-service.yaml#/components/schemas/NotificationEvent) |
-| `notification.failed` | `notifications` | notification | мониторинг, support | `notificationId` | [NotificationEvent](api/notification-service.yaml#/components/schemas/NotificationEvent) |
-| `catalog.menu_updated` | `catalog` | catalog | order (кэш), поисковый индексатор | `restaurantId` | [MenuUpdatedEvent](api/catalog-service.yaml#/components/schemas/MenuUpdatedEvent) |
-| `catalog.item_unavailable` | `catalog` | catalog | order (кэш), поисковый индексатор | `restaurantId` | [ItemUnavailableEvent](api/catalog-service.yaml#/components/schemas/ItemUnavailableEvent) |
 
 Правила эволюции схем: поле `schemaVersion` увеличивается при обратно несовместимых изменениях; новые поля добавляются как необязательные; потребители игнорируют неизвестные поля. Для каждого события в OpenAPI-файле сервиса-издателя описаны конверт и `payload` (раздел `components/schemas`).
 
@@ -449,8 +418,7 @@ flowchart LR
 | order | [order-service.yaml](api/order-service.yaml) | 7 | создание/отмена заказа, действия ресторана, pickup |
 | payment | [payment-service.yaml](api/payment-service.yaml) | 5 | создание платежа, возврат, webhook |
 | delivery | [delivery-service.yaml](api/delivery-service.yaml) | 8 | трекинг, назначения курьера, геопозиция |
-| notification | [notification-service.yaml](api/notification-service.yaml) | 4 | история, ручная отправка, шаблоны |
-| promo | [promo-service.yaml](api/promo-service.yaml) | 5 | резерв/освобождение/подтверждение промокода, баллы |
+| notification | [notification-service.yaml](api/notification-service.yaml) | 3 | история, детали и ручная отправка |
 
 **Общие правила контрактов:**
 
@@ -458,8 +426,7 @@ flowchart LR
 - `Idempotency-Key` для создания заказа, платежа, возврата и повторяемых действий;
 - пагинация `page`/`size` и ответы `{items, page, size, totalElements, totalPages}` для списков;
 - коды ошибок: `400`, `401`, `403`, `404`, `409`, `422`, `429`, `503`;
-- события Kafka описаны в `components/schemas` соответствующих спецификаций;
-- обязательный заголовок `Idempotency-Key` помечен `required: true`.
+- события Kafka описаны в `components/schemas` соответствующих спецификаций.
 
 **Проверка контрактов:**
 
@@ -472,7 +439,7 @@ python -m pip install openapi-spec-validator
 python -c "import glob, yaml; from openapi_spec_validator import validate; [validate(yaml.safe_load(open(f, encoding='utf-8'))) for f in glob.glob('api/*.yaml')]; print('all valid')"
 ```
 
-Обе проверки пройдены: **6/6 файлов валидны**, ошибок нет. Для просмотра можно открыть любой YAML в Swagger Editor или `npx @redocly/cli preview-docs api/order-service.yaml`.
+Обе проверки пройдены: **5/5 файлов валидны**, ошибок нет. Для просмотра можно открыть любой YAML в Swagger Editor или `npx @redocly/cli preview-docs api/order-service.yaml`.
 
 ---
 
@@ -480,14 +447,14 @@ python -c "import glob, yaml; from openapi_spec_validator import validate; [vali
 
 | Требование | Как выполнено |
 |---|---|
-| 4–7 бизнес-сервисов | 6: catalog, order, payment, delivery, promo, notification (Gateway и Keycloak не считаются) |
-| ≥ 3 синхронных взаимодействия | 5 внутренних вызовов: order→catalog, order→promo (validate + commit), order→payment, delivery→order; плюс клиентские вызовы через Gateway |
-| ≥ 2 асинхронных взаимодействия | 8 групп событий/команд через Kafka |
-| Сценарий с 3+ сервисами и согласованностью | Сага с 6 сервисами, успех и сбой на любом шаге, компенсации |
-| Своё хранилище у каждого сервиса | PostgreSQL/Redis/Elasticsearch/MongoDB/MinIO, общих таблиц нет |
+| 4–7 бизнес-сервисов | 5: catalog, order, payment, delivery, notification (Gateway и Keycloak не считаются) |
+| ≥ 3 синхронных взаимодействия | 3 внутренних вызова: order→catalog, order→payment, delivery→order; плюс клиентские вызовы через Gateway |
+| ≥ 2 асинхронных взаимодействия | 6 групп событий через Kafka |
+| Сценарий с 3+ сервисами и согласованностью | Сага с 5 сервисами, успех и сбой на любом шаге, компенсации |
+| Своё хранилище у каждого сервиса | Отдельная БД PostgreSQL у каждого сервиса, общих таблиц нет |
 | Клиент только через API Gateway | Все `/api/v1/**` идут через Kong; `/internal/**` закрыты |
 | Схемы | `docs/architecture.drawio` + PNG, две диаграммы последовательности |
-| OpenAPI на каждый сервис | 6 YAML-файлов, внутренние эндпоинты с тегом `internal` |
+| OpenAPI на каждый сервис | 5 YAML-файлов, внутренние эндпоинты с тегом `internal` |
 | Единая модель ошибок, идемпотентность, пагинация | `Problem`, `Idempotency-Key`, `page/size` во всех контрактах |
 | События: топик, издатель, подписчики, структура | Таблица в разделе 7 + схемы в OpenAPI |
 
@@ -495,8 +462,9 @@ python -c "import glob, yaml; from openapi_spec_validator import validate; [vali
 
 ## 11. Ограничения и развитие
 
-- **Один кластер Kafka и PostgreSQL** на старте; при росте — отдельные кластеры по критичности (платежи vs уведомления).
-- **Трекинг** обновляется раз в 5 секунд; для точного ETA потребуется потоковая обработка координат и кэш маршрутов.
-- **Промокоды** резервируются на 15 минут; при высокой нагрузке возможен вынос резервов в Redis с TTL и периодической сверкой с PostgreSQL.
-- **Аналитика** (воронка заказов, популярные блюда) в этой работе не выделена; её логично строить на CDC из PostgreSQL в отдельное хранилище, не добавляя синхронных зависимостей.
-- **Следующие лабораторные:** по этим контрактам реализуются сервисы, затем добавляются Docker/Compose и развёртывание. Схема БД и события уже спроектированы так, чтобы каждый сервис можно было поднять отдельно.
+- **Один кластер PostgreSQL** на старте; при росте — отдельные кластеры по критичности (платежи vs уведомления).
+- **Поиск по каталогу** — `pg_trgm` / FTS. Если меню и число ресторанов вырастут, можно добавить Elasticsearch, не меняя контракты.
+- **Кэш каталога** — реплика PostgreSQL. Redis появится при росте RPS и необходимости снять нагрузку с БД.
+- **Подбор курьера** — SQL по координатам с индексом; при больших объёмах можно включить PostGIS или вынести гео-поиск.
+- **Промокоды** — простые правила без резервов и программы лояльности. Если появятся сложные акции и баллы, их можно вынести в отдельный сервис, но для текущего сценария это лишнее.
+- **Следующие лабораторные:** по этим контрактам реализуются сервисы, затем добавляются Docker/Compose и развёртывание.

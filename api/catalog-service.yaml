@@ -1,13 +1,14 @@
 openapi: 3.1.0
 info:
   title: catalog-service
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Каталог ресторанов, меню и доступности блюд платформы FoodFlow.
 
     Сервис — единственный источник истины для сущностей «Ресторан», «Меню»,
-    «Блюдо» и «Стоп-лист». Читается клиентскими приложениями в 100 раз чаще,
-    чем оформляются заказы, поэтому масштабируется и кэшируется отдельно.
+    «Блюдо» и «Стоп-лист». Читается клиентскими приложениями намного чаще,
+    чем оформляются заказы, поэтому для чтения используется реплика
+    PostgreSQL, а поиск — индексы `pg_trgm` / полнотекстовый индекс.
 
     Внутренние эндпоинты (тег `internal`) вызываются другими сервисами
     и недоступны из внешней сети: API Gateway публикует только пути `/api/v1/**`.
@@ -36,9 +37,9 @@ paths:
       operationId: listRestaurants
       summary: Список ресторанов с фильтрами
       description: |
-        Поиск и фильтрация ресторанов. Для полнотекстового поиска и фасетных
-        фильтров используется Elasticsearch, актуальность индекса — eventual
-        consistency (обновление через событие `catalog.menu_updated`).
+        Поиск и фильтрация ресторанов. Полнотекстовый поиск и фильтры
+        выполняются в PostgreSQL (индекс `pg_trgm` по названию, составной
+        индекс по городу и кухне). Отдельный поисковый движок не нужен.
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
@@ -408,42 +409,3 @@ components:
             properties:
               field: { type: string }
               message: { type: string }
-    EventEnvelope:
-      type: object
-      description: Общий конверт событий Kafka. Публикуется через transactional outbox.
-      required: [eventId, eventType, schemaVersion, occurredAt, payload]
-      properties:
-        eventId: { type: string, format: uuid }
-        eventType: { type: string, example: catalog.menu_updated }
-        schemaVersion: { type: integer, minimum: 1, example: 1 }
-        occurredAt: { type: string, format: date-time }
-        correlationId: { type: string, description: Идентификатор бизнес-операции для сквозной трассировки }
-        payload: { type: object }
-    MenuUpdatedEvent:
-      allOf:
-        - $ref: '#/components/schemas/EventEnvelope'
-        - type: object
-          properties:
-            eventType: { const: catalog.menu_updated }
-            payload:
-              type: object
-              required: [restaurantId, updatedAt, changedItems]
-              properties:
-                restaurantId: { type: string, format: uuid }
-                updatedAt: { type: string, format: date-time }
-                changedItems:
-                  type: array
-                  items: { type: integer, format: int64 }
-    ItemUnavailableEvent:
-      allOf:
-        - $ref: '#/components/schemas/EventEnvelope'
-        - type: object
-          properties:
-            eventType: { const: catalog.item_unavailable }
-            payload:
-              type: object
-              required: [restaurantId, menuItemId, reason]
-              properties:
-                restaurantId: { type: string, format: uuid }
-                menuItemId: { type: integer, format: int64 }
-                reason: { type: string, enum: [STOP_LIST, OUT_OF_INGREDIENTS] }

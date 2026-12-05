@@ -1,18 +1,19 @@
 openapi: 3.1.0
 info:
   title: delivery-service
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Доставка платформы FoodFlow: подбор курьера, назначение, трекинг и
     подтверждение передачи заказа.
 
     Сервис подписан на `order.ready` и `order.cancelled` из топика `orders`.
-    Подбор курьера выполняется по геоиндексу Redis (GEO) с учётом смены и
-    текущей загрузки; если курьер не найден за 10 минут, публикуется
-    `delivery.assignment_failed`, и order-service запускает компенсацию.
+    Подбор курьера выполняется SQL-запросом по координатам с индексом
+    (bounding box + расстояние); при росте нагрузки можно включить PostGIS.
+    Если курьер не найден за 10 минут, публикуется `delivery.assignment_failed`,
+    и order-service запускает компенсацию.
 
-    Собственное хранилище — PostgreSQL (доставки, курьеры, смены) и Redis
-    (гео-позиции и распределённые блокировки назначения).
+    Хранилище — PostgreSQL: курьеры, доставки и точки трекинга. Отдельный
+    гео-сервис или Redis GEO не используются.
   contact:
     name: FoodFlow team
     email: api@foodflow.example
@@ -51,7 +52,7 @@ paths:
               schema: { $ref: '#/components/schemas/TrackingInfo' }
               example:
                 deliveryId: 1c9f7b20-2a44-4d8e-9f11-7a3b5c6d8e90
-                status: ON_THE_WAY
+                status: PICKED_UP
                 courier:
                   id: 3a7c1f90-8b2e-4d6a-9e11-5c4b3a2d1f00
                   name: Иван
@@ -71,13 +72,13 @@ paths:
       tags: [public]
       operationId: listCourierAssignments
       summary: Активные назначения курьера
-      description: Доступно роли `courier`. Возвращает назначения в статусах ASSIGNED/ACCEPTED/PICKED_UP.
+      description: Доступно роли `courier`. Возвращает назначения в статусах ASSIGNED/PICKED_UP.
       parameters:
         - name: status
           in: query
           schema:
             type: string
-            enum: [ASSIGNED, ACCEPTED, PICKED_UP]
+            enum: [ASSIGNED, PICKED_UP]
       responses:
         '200':
           description: Список назначений
@@ -181,8 +182,8 @@ paths:
       operationId: updateCourierLocation
       summary: Обновить геопозицию курьера
       description: |
-        Принимает точку не чаще одного раза в 5 секунд. Запись идёт в Redis GEO;
-        в PostgreSQL сохраняются только агрегированные точки маршрута с шагом 60 секунд.
+        Принимает точку не чаще одного раза в 5 секунд. Последняя точка
+        обновляется в `delivery`, история пишется в `tracking_point`.
       parameters:
         - name: X-Request-Id
           in: header
@@ -348,16 +349,7 @@ components:
         lon: { type: number, format: double }
     DeliveryStatus:
       type: string
-      enum:
-        - CREATED
-        - SEARCHING_COURIER
-        - COURIER_ASSIGNED
-        - ACCEPTED_BY_COURIER
-        - PICKED_UP
-        - ON_THE_WAY
-        - DELIVERED
-        - FAILED
-        - CANCELLED
+      enum: [SEARCHING_COURIER, ASSIGNED, PICKED_UP, DELIVERED, FAILED, CANCELLED]
     Courier:
       type: object
       required: [id, name, phone, rating, vehicle]

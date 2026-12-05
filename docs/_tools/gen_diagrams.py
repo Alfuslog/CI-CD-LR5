@@ -90,17 +90,15 @@ def arch_png():
     svc = [
         # (col, y, title, subtitle, store)
         (0, 7.45, "catalog-service", "рестораны · меню · стоп-лист",
-         "PostgreSQL · Redis\nElasticsearch · MinIO"),
-        (1, 7.45, "order-service", "заказы · корзина · статусы",
-         "PostgreSQL\n+ transactional outbox"),
+         "PostgreSQL\n+ read replica"),
+        (1, 7.45, "order-service", "заказы · промокоды · статусы",
+         "PostgreSQL\n+ outbox"),
         (2, 7.45, "payment-service", "платежи · возвраты · аудит",
          "PostgreSQL"),
         (0, 4.9, "delivery-service", "курьеры · назначение · трекинг",
-         "PostgreSQL · Redis GEO"),
-        (1, 4.9, "promo-service", "промокоды · лояльность",
          "PostgreSQL"),
         (2, 4.9, "notification-service", "email · SMS · push",
-         "MongoDB"),
+         "PostgreSQL"),
     ]
     for col, y, title, sub, store in svc:
         x = cols[col]
@@ -115,14 +113,6 @@ def arch_png():
 
     arrow(ax, (8.95, 7.95), (9.95, 7.95), color=C_SYNC)
     ax.text(9.45, 8.04, "payments", ha="center", va="bottom", fontsize=6.8, color=C_SYNC)
-
-    # order -> promo: обход по свободному коридору между колонками
-    ax.plot([5.36, 5.05, 5.05, 5.38], [7.62, 7.62, 6.18, 6.18],
-            color=C_SYNC, linewidth=1.2, zorder=3)
-    arrow(ax, (5.05, 6.25), (5.38, 6.0), color=C_SYNC, lw=1.2)
-    ax.text(4.95, 6.9, "promo/validate", rotation=90, ha="right", va="center",
-            fontsize=6.6, color=C_SYNC,
-            bbox=dict(boxstyle="round,pad=0.1", fc="white", ec="none", alpha=0.9))
 
     # delivery -> order: актуальные данные выдачи
     ax.plot([4.35, 4.47, 4.47, 5.45], [5.4, 5.4, 7.3, 7.3],
@@ -155,7 +145,7 @@ def arch_png():
     # Kafka
     box(ax, 4.9, 2.2, 8.1, 0.95,
         "Apache Kafka", "#fef3c7", "#b45309", fs=10.5, bold=True,
-        sub="orders · payments · deliveries · promos · promo.commands · notifications")
+        sub="orders · payments · deliveries")
     arrow(ax, (7.6, 3.73), (7.6, 3.17), color=C_ASYNC, dashed=True, style="<|-|>")
     ax.text(7.72, 3.45, "события (async)", fontsize=7.2, color=C_ASYNC, va="center")
 
@@ -174,7 +164,7 @@ def arch_png():
 
 
 PARTICIPANTS = ["Клиент", "API Gateway", "order-service", "catalog-service",
-                "promo-service", "payment-service", "delivery-service", "notification-service"]
+                "payment-service", "delivery-service", "notification-service"]
 
 
 def _participants(ax):
@@ -204,7 +194,7 @@ def sequence_png(filename, title, messages, failure_from=None):
 
     n = len(messages)
     start, bottom = 11.55, 0.85
-    step = min(0.47, (start - bottom) / max(n - 1, 1))
+    step = min(0.55, (start - bottom) / max(n - 1, 1))
     ys = [start - k * step for k in range(n)]
 
     if failure_from is not None:
@@ -307,17 +297,16 @@ def build_drawio():
       "#ffffff", "#334155", 12, True, dashed=True)
 
     svc = [
-        ("catalog", "catalog-service<br>рестораны · меню · стоп-лист<br><i>PostgreSQL · Redis · Elasticsearch · MinIO</i>", 0.75, 7.45, "#dcfce7"),
-        ("order", "order-service<br>заказы · корзина · статусы<br><i>PostgreSQL + outbox</i>", 5.35, 7.45, "#dcfce7"),
+        ("catalog", "catalog-service<br>рестораны · меню · стоп-лист<br><i>PostgreSQL + read replica</i>", 0.75, 7.45, "#dcfce7"),
+        ("order", "order-service<br>заказы · промокоды · статусы<br><i>PostgreSQL + outbox</i>", 5.35, 7.45, "#dcfce7"),
         ("payment", "payment-service<br>платежи · возвраты · аудит<br><i>PostgreSQL</i>", 9.95, 7.45, "#dcfce7"),
-        ("delivery", "delivery-service<br>курьеры · назначение · трекинг<br><i>PostgreSQL · Redis GEO</i>", 0.75, 4.9, "#dcfce7"),
-        ("promo", "promo-service<br>промокоды · лояльность<br><i>PostgreSQL</i>", 5.35, 4.9, "#dcfce7"),
-        ("notification", "notification-service<br>email · SMS · push<br><i>MongoDB</i>", 9.95, 4.9, "#dcfce7"),
+        ("delivery", "delivery-service<br>курьеры · назначение · трекинг<br><i>PostgreSQL</i>", 0.75, 4.9, "#dcfce7"),
+        ("notification", "notification-service<br>email · SMS · push<br><i>PostgreSQL</i>", 9.95, 4.9, "#dcfce7"),
     ]
     for cid, text, x, y, fc in svc:
         r(cid, text, x, y, 3.6, 1.55, fc, "#15803d", 11, False)
 
-    r("kafka", "Apache Kafka<br>orders · payments · deliveries · promos · promo.commands · notifications",
+    r("kafka", "Apache Kafka<br>orders · payments · deliveries",
       4.9, 2.2, 8.1, 0.95, "#fef3c7", "#b45309", 11, True)
     r("yookassa", "ЮKassa<br>внешний платёжный шлюз", 14.1, 7.45, 3.5, 1.0, "#fee2e2", "#b91c1c")
     r("fcm", "FCM / SMS.ru<br>push и SMS", 14.1, 4.9, 3.5, 1.0, "#fee2e2", "#b91c1c")
@@ -331,7 +320,6 @@ def build_drawio():
     e("e3", "маршрутизация /api/v1/**", [(4.9, 9.5), (8.6, 9.15)])
     e("e4", "menu/validate", [(5.35, 7.95), (4.37, 7.95)])
     e("e5", "payments", [(8.95, 7.95), (9.95, 7.95)])
-    e("e6", "promo/validate", [(5.35, 7.62), (5.05, 7.62), (5.05, 6.18), (5.38, 6.18)])
     e("e6b", "pickup", [(4.35, 5.4), (4.47, 5.4), (4.47, 7.3), (5.45, 7.3), (5.72, 7.43)])
     e("e7", "HTTPS", [(13.55, 7.95), (14.1, 7.95)])
     e("e8", "REST", [(13.55, 5.4), (14.1, 5.4)])
@@ -368,7 +356,7 @@ def build_drawio():
                   "Успешный сценарий: заказ → оплата → назначение курьера → доставка",
                   SUCCESS_MESSAGES)
     p3 = seq_page("Последовательность · сбой",
-                  "Сбой: курьер не найден, компенсации (возврат, освобождение промокода)",
+                  "Сбой: курьер не найден, компенсации (возврат и откат промокода)",
                   FAILURE_MESSAGES, failure_from=16)
 
     diagrams = []
@@ -396,25 +384,22 @@ SUCCESS_MESSAGES = [
     ("sync", 1, 2, "POST /api/v1/orders (JWT: client)"),
     ("sync", 2, 3, "POST /internal/v1/menu/validate"),
     ("return", 3, 2, "200 {valid, totalAmount}"),
-    ("sync", 2, 4, "POST /internal/v1/promo-codes/validate (резерв 15 мин)"),
-    ("return", 4, 2, "200 {reservationId, discount}"),
-    ("self", 2, 2, "создать заказ PENDING_PAYMENT + outbox order.created"),
-    ("sync", 2, 5, "POST /internal/v1/payments"),
-    ("return", 5, 2, "201 {paymentUrl}"),
+    ("self", 2, 2, "промокод проверяется локально; заказ PENDING_PAYMENT + outbox"),
+    ("sync", 2, 4, "POST /internal/v1/payments"),
+    ("return", 4, 2, "201 {paymentUrl}"),
     ("return", 2, 1, "201 Order + paymentUrl"),
     ("return", 1, 0, "201 Order + paymentUrl"),
     ("self", 0, 0, "оплата на hosted-странице ЮKassa"),
-    ("self", 5, 5, "webhook провайдера: payment.succeeded"),
-    ("async", 5, 2, "event payment.completed (topic payments)"),
-    ("self", 2, 2, "статус PAID; ресторан принял заказ → order.ready"),
-    ("async", 2, 6, "event order.ready (topic orders)"),
-    ("self", 6, 6, "подбор курьера по Redis GEO"),
-    ("async", 6, 2, "event delivery.courier_assigned"),
-    ("async", 6, 7, "event delivery.courier_assigned → push клиенту"),
-    ("async", 6, 2, "event delivery.completed"),
-    ("async", 2, 4, "event order.completed → начислить баллы"),
-    ("async", 2, 7, "event order.completed → чек"),
-    ("async", 7, 0, "push: чек и оценка заказа"),
+    ("self", 4, 4, "webhook провайдера: payment.succeeded"),
+    ("async", 4, 2, "event payment.completed (topic payments)"),
+    ("self", 2, 2, "статус PAID; ресторан принял заказ → READY → order.ready"),
+    ("async", 2, 5, "event order.ready (topic orders)"),
+    ("self", 5, 5, "подбор курьера SQL по координатам (bbox + distance)"),
+    ("async", 5, 2, "event delivery.courier_assigned"),
+    ("async", 5, 6, "event delivery.courier_assigned → push клиенту"),
+    ("async", 5, 2, "event delivery.completed"),
+    ("async", 2, 6, "event order.completed → чек"),
+    ("async", 6, 0, "push: чек и оценка заказа"),
 ]
 
 FAILURE_MESSAGES = [
@@ -422,27 +407,23 @@ FAILURE_MESSAGES = [
     ("sync", 1, 2, "POST /api/v1/orders (JWT: client)"),
     ("sync", 2, 3, "POST /internal/v1/menu/validate"),
     ("return", 3, 2, "200 {valid, totalAmount}"),
-    ("sync", 2, 4, "POST /internal/v1/promo-codes/validate (резерв)"),
-    ("return", 4, 2, "200 {reservationId, discount}"),
-    ("sync", 2, 5, "POST /internal/v1/payments"),
-    ("return", 5, 2, "201 {paymentUrl}"),
+    ("self", 2, 2, "промокод проверяется локально; заказ PENDING_PAYMENT"),
+    ("sync", 2, 4, "POST /internal/v1/payments"),
+    ("return", 4, 2, "201 {paymentUrl}"),
     ("return", 2, 1, "201 Order + paymentUrl"),
     ("self", 0, 0, "клиент оплачивает заказ"),
-    ("self", 5, 5, "webhook: payment.succeeded"),
-    ("async", 5, 2, "event payment.completed"),
+    ("self", 4, 4, "webhook: payment.succeeded"),
+    ("async", 4, 2, "event payment.completed"),
     ("self", 2, 2, "статус PAID; ресторан принял заказ"),
-    ("async", 2, 6, "event order.ready (topic orders)"),
-    ("self", 6, 6, "поиск курьера 10 минут — свободных нет"),
-    ("async", 6, 2, "event delivery.assignment_failed"),
-    ("self", 2, 2, "статус REFUNDING; outbox order.cancelled"),
-    ("sync", 2, 5, "POST /internal/v1/payments/{id}/refunds"),
-    ("return", 5, 2, "201 Refund (компенсация)"),
-    ("async", 5, 7, "event payment.refunded → уведомление"),
-    ("async", 2, 4, "command promo.release_requested"),
-    ("self", 4, 4, "снять резерв промокода"),
-    ("async", 4, 2, "event promo.released"),
-    ("async", 2, 7, "event order.cancelled"),
-    ("async", 7, 0, "push: курьер не найден, деньги вернутся"),
+    ("async", 2, 5, "event order.ready (topic orders)"),
+    ("self", 5, 5, "поиск курьера 10 минут — свободных нет"),
+    ("async", 5, 2, "event delivery.assignment_failed"),
+    ("self", 2, 2, "статус REFUNDING; откат promo_usage + outbox order.cancelled"),
+    ("sync", 2, 4, "POST /internal/v1/payments/{id}/refunds"),
+    ("return", 4, 2, "201 Refund (компенсация)"),
+    ("async", 4, 6, "event payment.refunded → уведомление"),
+    ("async", 2, 6, "event order.cancelled"),
+    ("async", 6, 0, "push: курьер не найден, деньги вернутся"),
     ("self", 2, 2, "статус REFUNDED"),
 ]
 
@@ -456,7 +437,7 @@ if __name__ == "__main__":
     )
     sequence_png(
         "sequence-failure.png",
-        "Сбой: курьер не найден → компенсации (возврат и освобождение промокода)",
+        "Сбой: курьер не найден → компенсации (возврат и откат промокода)",
         FAILURE_MESSAGES,
         failure_from=16,
     )

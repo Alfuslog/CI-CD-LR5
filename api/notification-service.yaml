@@ -1,18 +1,19 @@
 openapi: 3.1.0
 info:
   title: notification-service
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Уведомления платформы FoodFlow: email, SMS и push.
 
     Сервис не влияет на основной сценарий заказа: его недоступность не должна
     ломать оформление или доставку. Работает только асинхронно — подписан на
-    события `orders`, `payments` и `deliveries`, поэтому легко масштабируется
+    события `orders`, `payments` и `deliveries`, поэтому масштабируется
     независимо от бизнес-сервисов.
 
-    Журнал отправок хранится в MongoDB: структура разных каналов и шаблонов
-    отличается, а гибкая схема позволяет добавлять поля без миграций.
-    Публикует `notification.sent` / `notification.failed` для мониторинга.
+    Хранилище — PostgreSQL: таблицы `notification` (журнал отправок) и
+    `template` (тексты сообщений). Отдельная документная БД не нужна:
+    структура полей стабильна, а объём журнала обслуживается обычными
+    индексами и партиционированием по дате.
   contact:
     name: FoodFlow team
     email: api@foodflow.example
@@ -94,7 +95,8 @@ paths:
       description: |
         Используется support для повторной отправки или служебных сообщений.
         Основной поток — обработка событий из Kafka. Идемпотентно по
-        `Idempotency-Key`, повторная отправка с тем же ключом не дублируется.
+        `Idempotency-Key`; повторная отправка с тем же ключом не дублируется.
+        Обработчики событий идемпотентны по паре (`eventId`, `channel`).
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -123,24 +125,6 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
-  /internal/v1/templates/{templateCode}:
-    get:
-      tags: [internal]
-      operationId: getTemplate
-      summary: Получить шаблон уведомления
-      parameters:
-        - name: templateCode
-          in: path
-          required: true
-          schema: { type: string, example: order_delivered }
-      responses:
-        '200':
-          description: Шаблон
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Template' }
-        '404':
-          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     bearerAuth:
@@ -249,15 +233,6 @@ components:
             type: string
         correlationId: { type: string }
         scheduledAt: { type: string, format: date-time }
-    Template:
-      type: object
-      required: [code, channel, subject, body]
-      properties:
-        code: { type: string }
-        channel: { $ref: '#/components/schemas/NotificationChannel' }
-        subject: { type: string }
-        body: { type: string, description: 'Шаблон с плейсхолдерами {{variable}}' }
-        version: { type: integer }
     Problem:
       type: object
       description: Единая модель ошибок (RFC 9457)
@@ -277,33 +252,6 @@ components:
             properties:
               field: { type: string }
               message: { type: string }
-    EventEnvelope:
-      type: object
-      required: [eventId, eventType, schemaVersion, occurredAt, payload]
-      properties:
-        eventId: { type: string, format: uuid }
-        eventType: { type: string, example: notification.sent }
-        schemaVersion: { type: integer, minimum: 1, example: 1 }
-        occurredAt: { type: string, format: date-time }
-        correlationId: { type: string }
-        payload: { type: object }
-    NotificationEvent:
-      allOf:
-        - $ref: '#/components/schemas/EventEnvelope'
-        - type: object
-          properties:
-            eventType:
-              type: string
-              enum: [notification.sent, notification.failed]
-            payload:
-              type: object
-              required: [notificationId, channel, status]
-              properties:
-                notificationId: { type: string, format: uuid }
-                channel: { $ref: '#/components/schemas/NotificationChannel' }
-                templateCode: { type: string }
-                status: { $ref: '#/components/schemas/NotificationStatus' }
-                error: { type: string }
     ConsumedEvents:
       type: object
       description: |

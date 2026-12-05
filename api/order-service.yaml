@@ -1,22 +1,23 @@
 openapi: 3.1.0
 info:
   title: order-service
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Центральный сервис заказов платформы FoodFlow. Владеет агрегатом «Заказ»,
-    корзиной и историей статусов, управляет сагой «заказ → оплата → доставка».
+    историей статусов и простыми справочниками промокодов.
 
-    Сервис принимает клиентские запросы через API Gateway, синхронно проверяет
-    меню в catalog-service, резервирует промокод в promo-service и создаёт платёж
-    в payment-service. Дальнейшие переходы статусов выполняются по событиям
-    `payment.*` и `delivery.*` из Kafka.
+    Промокоды **не вынесены в отдельный сервис**: это часть расчёта стоимости
+    заказа. В БД order-service есть две небольшие таблицы — `promo_code`
+    (правило скидки и счётчик использований) и `promo_usage` (кто и по какому
+    заказу применил код). Проверка, расчёт скидки и отметка использования
+    выполняются в одной локальной транзакции с созданием заказа. При отмене
+    заказа использование откатывается в той же транзакции. Распределённой
+    саги вокруг промокодов нет.
 
-    **Гарантии**
-    - создание заказа идемпотентно по заголовку `Idempotency-Key`;
-    - события публикуются через transactional outbox (атомарно с изменением БД);
-    - повторно доставленные события игнорируются по `eventId` (таблица processed_events);
-    - при сбое на любом шаге выполняются компенсации: отмена заказа, возврат
-      платежа, освобождение резерва промокода.
+    Остальная сага: проверка меню в catalog-service, создание платежа в
+    payment-service, назначение курьера в delivery-service. События публикуются
+    через transactional outbox, повторно доставленные события игнорируются
+    по `eventId`.
   contact:
     name: FoodFlow team
     email: api@foodflow.example
@@ -42,14 +43,16 @@ paths:
       operationId: createOrder
       summary: Создать заказ и инициировать оплату
       description: |
-        Шаги саги:
+        Шаги:
         1. Проверка меню и цен в catalog-service.
-        2. Проверка и резерв промокода в promo-service.
-        3. Создание заказа в статусе `PENDING_PAYMENT` и запись в outbox.
+        2. Проверка промокода по локальным таблицам `promo_code` / `promo_usage`
+           и расчёт скидки.
+        3. Создание заказа в статусе `PENDING_PAYMENT`, запись использования
+           промокода и событие в outbox — одной транзакцией.
         4. Создание платежа в payment-service, возврат `paymentUrl`.
 
         При ошибке любого шага заказ не создаётся либо сразу отменяется,
-        резерв промокода освобождается.
+        использование промокода откатывается.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
         - name: X-Request-Id
@@ -117,7 +120,7 @@ paths:
         '409':
           description: |
             Конфликт: ресторан закрыт, позиция в стоп-листе, промокод
-            недоступен или повтор запроса с тем же `Idempotency-Key`,
+            недействителен или повтор запроса с тем же `Idempotency-Key`,
             но другим телом.
           content:
             application/problem+json:
@@ -179,8 +182,8 @@ paths:
       summary: Отменить заказ
       description: |
         Клиент может отменить заказ до статуса `ACCEPTED`. Если платёж уже прошёл,
-        запускается компенсация: возврат в payment-service и освобождение
-        промокода в promo-service через событие `promo.release_requested`.
+        заказ переходит в `REFUNDING`, а payment-service выполняет возврат.
+        Использование промокода откатывается локально в БД заказов.
       parameters:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -240,8 +243,9 @@ paths:
       operationId: rejectOrder
       summary: Ресторан отклоняет заказ
       description: |
-        Доступно роли `restaurant`. Запускает компенсацию: возврат платежа
-        (если он прошёл), освобождение промокода, уведомление клиента.
+        Доступно роли `restaurant`. Если платёж прошёл, заказ переходит в
+        `REFUNDING` и payment-service возвращает деньги. Использование
+        промокода откатывается локально.
       parameters:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -254,7 +258,7 @@ paths:
               reason: Закончились ингредиенты
       responses:
         '200':
-          description: Заказ отклонён, запущен возврат
+          description: Заказ отклонён, при необходимости запущен возврат
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Order' }
@@ -412,25 +416,20 @@ components:
     OrderStatus:
       type: string
       description: |
-        Жизненный цикл заказа. Переходы выполняются только сервисом заказов.
-        `PENDING_PAYMENT` → `PAID` → `AWAITING_RESTAURANT` → `ACCEPTED` →
-        `PREPARING` → `READY` → `COURIER_ASSIGNED` → `PICKED_UP` → `DELIVERED`.
-        Терминальные: `REJECTED`, `CANCELLED`, `REFUNDED`, `EXPIRED`.
+        Жизненный цикл заказа:
+        `PENDING_PAYMENT` → `PAID` → `ACCEPTED` → `READY` →
+        `COURIER_ASSIGNED` → `DELIVERED`.
+        Отмена: `CANCELLED` (без списания) или `REFUNDING` → `REFUNDED`.
       enum:
         - PENDING_PAYMENT
         - PAID
-        - AWAITING_RESTAURANT
         - ACCEPTED
-        - PREPARING
         - READY
         - COURIER_ASSIGNED
-        - PICKED_UP
         - DELIVERED
-        - REJECTED
         - CANCELLED
         - REFUNDING
         - REFUNDED
-        - EXPIRED
     CreateOrderRequest:
       type: object
       required: [restaurantId, items, deliveryAddress, customerPhone, paymentMethod]
@@ -567,7 +566,7 @@ components:
         status: { type: integer }
         detail: { type: string }
         instance: { type: string, format: uri }
-        code: { type: string, example: ORDER_INVALID_STATE }
+        code: { type: string, example: PROMO_CODE_INVALID }
         traceId: { type: string }
         errors:
           type: array
@@ -617,18 +616,13 @@ components:
     ConsumedEvents:
       type: object
       description: |
-        События, которые потребляет order-service (топики payments и deliveries).
-        Обработчики идемпотентны по `eventId`, порядок гарантируется ключом `orderId`.
+        order-service подписан на `payment.*` (топик payments) и `delivery.*`
+        (топик deliveries). Обработчики идемпотентны по `eventId`, порядок
+        гарантируется ключом `orderId`.
       properties:
-        paymentCompleted:
-          $ref: '#/components/schemas/EventEnvelope'
-        paymentFailed:
-          $ref: '#/components/schemas/EventEnvelope'
-        paymentRefunded:
-          $ref: '#/components/schemas/EventEnvelope'
-        courierAssigned:
-          $ref: '#/components/schemas/EventEnvelope'
-        deliveryCompleted:
-          $ref: '#/components/schemas/EventEnvelope'
-        deliveryFailed:
-          $ref: '#/components/schemas/EventEnvelope'
+        paymentCompleted: { $ref: '#/components/schemas/EventEnvelope' }
+        paymentFailed: { $ref: '#/components/schemas/EventEnvelope' }
+        paymentRefunded: { $ref: '#/components/schemas/EventEnvelope' }
+        courierAssigned: { $ref: '#/components/schemas/EventEnvelope' }
+        deliveryCompleted: { $ref: '#/components/schemas/EventEnvelope' }
+        deliveryFailed: { $ref: '#/components/schemas/EventEnvelope' }
