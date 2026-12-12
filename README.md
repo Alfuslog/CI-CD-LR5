@@ -87,6 +87,21 @@ docker compose up --build
 
 > Требуется запущенный Docker Desktop. Если он недоступен, используйте `python run.py`.
 
+#### Если Docker не поднимается
+
+| Симптом | Причина | Решение |
+|---|---|---|
+| `open //./pipe/dockerDesktopLinuxEngine ... cannot find the file` | Docker Desktop не запущен | запустить Docker Desktop и дождаться статуса **Engine running**, затем `docker compose up --build` |
+| контейнер `Up`, но `localhost:8080` отвечает `403` / пустым ответом | WSL-интеграция Docker с дистрибутивом Debian поднимает свой прокси на 8080 внутри WSL и перекрывает порт Windows | `wsl --terminate Debian` либо отключить Debian в Docker Desktop → Settings → Resources → WSL integration |
+| конфликт порта 8080 | одновременно запущены `python run.py` и контейнер | оставить что-то одно: `docker compose down` или остановить `run.py` |
+
+Проверка после запуска:
+
+```powershell
+docker compose ps
+curl http://localhost:8080/health
+```
+
 Один контейнер поднимает все 5 сервисов, Gateway и брокер; SQLite-файлы лежат в `./data`. Для продакшена сервисы выносятся в отдельные контейнеры и получают реальный брокер — контракты и код от этого не меняются.
 
 ### Сценарии
