@@ -180,7 +180,7 @@ data/                  # SQLite-файлы (создаются при запус
 Локальная проверка (то же, что делает CI без публикации):
 
 ```bash
-python -m pytest -q
+python -m pytest
 npx @redocly/cli lint "api/*.yaml"
 docker compose up --build
 python scripts/smoke.py

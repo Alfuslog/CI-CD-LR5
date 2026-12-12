@@ -61,7 +61,7 @@
 
 ```bash
 python -m pip install -r requirements.txt
-python -m pytest -q                      # 26 тестов
+python -m pytest                         # 26 тестов
 npx @redocly/cli lint "api/*.yaml"       # линт контрактов
 docker build -t foodflow-order --build-arg SERVICE=order -f docker/Dockerfile.service .
 docker compose up --build                # локальный стенд

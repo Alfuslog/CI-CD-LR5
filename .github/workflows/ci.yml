@@ -49,7 +49,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Unit tests for service
-        run: python -m pytest tests/unit/test_${{ matrix.service }}.py -q
+        run: python -m pytest tests/unit/test_${{ matrix.service }}.py
 
   integration:
     name: Integration (all services)
@@ -63,7 +63,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Full test suite
-        run: python -m pytest -q
+        run: python -m pytest
 
   package:
     name: Image / ${{ matrix.service }}
