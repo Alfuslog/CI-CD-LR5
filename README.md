@@ -122,8 +122,8 @@ curl http://localhost:8080/health
 python -m pytest
 ```
 
-Покрыто: happy path через Gateway, отказ оплаты, отсутствие курьера, идемпотентность, единая модель ошибок, расчёт промокодов, стоп-лист, закрытость `/internal/**` от Gateway.
-Ожидаемый результат: **10 passed**.
+Покрыто: happy path через Gateway, отказ оплаты, отсутствие курьера, идемпотентность, единая модель ошибок, расчёт промокодов, стоп-лист, закрытость `/internal/**` от Gateway; плюс unit-тесты по каждому сервису (`tests/unit/`).
+Ожидаемый результат: **26 passed** (10 интеграционных + 16 unit).
 
 ### Postman
 
@@ -144,7 +144,7 @@ services/
 ├── runtime.py         # сборка 5 сервисов, брокера и Gateway
 ├── host.py            # ASGI-приложение для uvicorn
 └── demo.py            # три демонстрационных сценария
-tests/                 # 10 тестов
+tests/                 # 26 тестов (10 интеграционных + 16 unit)
 mocks/                 # заметки о замоканных компонентах
 data/                  # SQLite-файлы (создаются при запуске)
 ```
@@ -161,18 +161,51 @@ data/                  # SQLite-файлы (создаются при запус
 
 ---
 
+## ЛР5. CI/CD
+
+[![CI/CD](https://github.com/Alfuslog/CI-CD-LR5/actions/workflows/ci.yml/badge.svg)](https://github.com/Alfuslog/CI-CD-LR5/actions/workflows/ci.yml)
+
+**Платформа:** GitHub Actions. **Пайплайн:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) · [запуски](https://github.com/Alfuslog/CI-CD-LR5/actions/workflows/ci.yml) · [описание](docs/cicd.md).
+
+| Этап | Job | Содержание |
+|---|---|---|
+| Проверки | `lint` | Redocly lint OpenAPI + compileall |
+| Тесты | `unit` (матрица 6) | unit-тесты каждого сервиса |
+| Тесты | `integration` | полный pytest (26 тестов) |
+| Упаковка/публикация | `package` (матрица 6) | Docker-образы сервисов и `app`; на `main` — push в GHCR |
+| Деплой | `deploy-staging` | compose из образа реестра на раннере + `/health` + smoke-тест |
+
+Триггеры: `push` в `main` и `pull_request`. Секреты: только встроенный `GITHUB_TOKEN`, в коде секретов нет. Кэш: pip и слои Docker (`type=gha`).
+
+Локальная проверка (то же, что делает CI без публикации):
+
+```bash
+python -m pytest -q
+npx @redocly/cli lint "api/*.yaml"
+docker compose up --build
+python scripts/smoke.py
+```
+
+Демонстрация сбоя: PR из ветки `demo/failing-test` — падает `Unit / order`, образы и деплой не запускаются.
+
+---
+
 ## Состав репозитория
 
 ```text
 microservices-lab3/
-├── README.md                     # отчёт ЛР3 + инструкция ЛР4
+├── README.md                     # отчёт ЛР3 + инструкция ЛР4 + ЛР5
+├── .github/workflows/ci.yml      # CI/CD пайплайн (ЛР5)
 ├── .redocly.yaml                 # конфигурация линтера OpenAPI
 ├── requirements.txt              # зависимости Python
 ├── run.py                        # запуск демо-стенда
 ├── Dockerfile
+├── docker/Dockerfile.service     # per-service образы для CI
 ├── docker-compose.yml
+├── docker-compose.staging.yml    # staging для CD-этапа
+├── scripts/smoke.py              # smoke-тест живого стенда
 ├── services/                     # реализация 5 сервисов + Gateway (ЛР4)
-├── tests/                         # unit- и интеграционные тесты
+├── tests/                        # интеграционные + unit по сервисам (26)
 ├── postman/                      # коллекция запросов
 ├── mocks/                        # описание заглушек
 ├── docs/
@@ -181,6 +214,7 @@ microservices-lab3/
 │   ├── sequence-success.png      # успешный сквозной сценарий
 │   ├── sequence-failure.png      # сценарий со сбоем и компенсациями
 │   ├── demo-scenarios.md         # сценарии ЛР4
+│   ├── cicd.md                   # описание CI/CD (ЛР5)
 │   └── _tools/gen_diagrams.py    # генерация PNG и drawio
 └── api/
     ├── catalog-service.yaml

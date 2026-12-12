@@ -1,0 +1,92 @@
+# CI/CD (ЛР5)
+
+Репозиторий: <https://github.com/Alfuslog/CI-CD-LR5>
+Пайплайн: <https://github.com/Alfuslog/CI-CD-LR5/actions/workflows/ci.yml>
+
+[![CI/CD](https://github.com/Alfuslog/CI-CD-LR5/actions/workflows/ci.yml/badge.svg)](https://github.com/Alfuslog/CI-CD-LR5/actions/workflows/ci.yml)
+
+## 1. Выбор платформы
+
+**GitHub Actions**, потому что:
+
+- репозиторий уже на GitHub — не нужна отдельная CI-система и вебхуки;
+- для публичного репозитория раннеры бесплатны, Docker доступен на `ubuntu-latest`;
+- встроенный `GITHUB_TOKEN` даёт публикацию в **GHCR** без хранения паролей в коде;
+- матрицы (`strategy.matrix`) позволяют одним шаблоном покрыть все сервисы;
+- есть кэш pip и кэш слоёв Docker (`type=gha`), статус-бейджи и логи прогонов.
+
+## 2. Структура пайплайна
+
+Файл: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+
+| Этап | Job | Что делает |
+|---|---|---|
+| Сборка/проверки | `lint` | Redocly lint всех OpenAPI (`api/*.yaml`), `compileall` кода сервисов |
+| Тестирование | `unit` (матрица 6) | unit-тесты каждого сервиса: `tests/unit/test_<service>.py` (catalog, order, payment, delivery, notification, gateway) |
+| Тестирование | `integration` | полный прогон `pytest` (26 тестов: сага, компенсации, идемпотентность, Gateway) |
+| Упаковка + публикация | `package` (матрица 6) | сборка Docker-образа каждого сервиса и общего `app`; на `main` — push в GHCR |
+| Деплой | `deploy-staging` | только на `main`: `docker compose -f docker-compose.staging.yml up` из образа реестра, ожидание `/health`, smoke-тест `scripts/smoke.py`, затем `down -v` |
+
+Зависимости: `package` ждёт `lint + unit + integration`; `deploy-staging` ждёт `package`.
+Если тест падает — образы не собираются и не публикуются, деплой не выполняется.
+
+**Триггеры:** `push` в `main` и любой `pull_request`.
+**Concurrency:** повторный пуш в ту же ветку отменяет предыдущий прогон.
+
+## 3. CD-часть
+
+- Образы: `ghcr.io/alfuslog/foodflow-<service>:<commit-sha>` и `:latest`
+  (`catalog`, `order`, `payment`, `delivery`, `notification`, `app`).
+- Per-service образы собираются из `docker/Dockerfile.service` (build-arg `SERVICE`),
+  общий стенд — из корневого `Dockerfile`.
+- Staging-окружение: `docker-compose.staging.yml` на раннере, образ берётся **из реестра**
+  по тегу коммита (`IMAGE_TAG`), том именованный — окружение чистое каждый прогон.
+- Проверка деплоя: `GET /health` + сквозной smoke-сценарий (заказ → оплата → курьер → `DELIVERED`).
+
+## 4. Секреты
+
+- В репозитории **нет секретов**. Публикация в GHCR и деплой используют встроенный
+  `secrets.GITHUB_TOKEN` с правом `packages: write` (выдаётся раннеру на время job).
+- `demo-secret` в webhook — учебная подпись заглушки ЮKassa, не production-секрет.
+- Реальные секреты (если появятся) добавляются в Settings → Secrets and variables → Actions
+  и подставляются как `${{ secrets.NAME }}`; в код и логи не попадают.
+
+## 5. Кэширование
+
+- `actions/setup-python` с `cache: pip` — зависимости не качаются заново.
+- `docker/build-push-action` с `cache-from/cache-to: type=gha,scope=<service>` —
+  кэш слоёв образа отдельно на каждый сервис.
+
+## 6. Как проверить locally
+
+```bash
+python -m pip install -r requirements.txt
+python -m pytest -q                      # 26 тестов
+npx @redocly/cli lint "api/*.yaml"       # линт контрактов
+docker build -t foodflow-order --build-arg SERVICE=order -f docker/Dockerfile.service .
+docker compose up --build                # локальный стенд
+python scripts/smoke.py                  # smoke против localhost:8080
+```
+
+Пайплайн повторяет эти же шаги на раннере; локальный прогон эквивалентен CI без публикации.
+
+## 7. Прогоны
+
+- Успешный прогон (push в main): <https://github.com/Alfuslog/CI-CD-LR5/actions/runs/48946749633>
+- Неуспешный прогон (PR с падающим тестом): см. раздел 8.
+
+Логи прогонов сохранены в [`cicd-runs/`](cicd-runs/).
+
+## 8. Демонстрация неуспешного прогона
+
+Ветка `demo/failing-test` и PR из неё содержат намеренно сломанный unit-тест
+(`tests/unit/test_order.py`: неверное ожидание скидки).
+
+Что показывает пайплайн:
+
+1. job `Unit / order` падает с AssertionError;
+2. `fail-fast: false` — остальные матричные job дорабатывают, видно, что сломан только order;
+3. `package` и `deploy-staging` **не запускаются** (зависят от тестов) — битый артефакт не публикуется;
+4. PR получает красный check, merge заблокирован настройками branch protection (при включении).
+
+После исправления теста PR зеленеет — это и есть цикл CI.
