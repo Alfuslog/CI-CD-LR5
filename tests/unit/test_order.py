@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import pytest
 
@@ -29,7 +29,7 @@ def _promo(discount_type="FIXED", value=30000):
 
 def test_fixed_discount_capped_by_total():
     _, discount = store.validate_promo(FakeDB(_promo()), "WELCOME300", 150000, "c1")
-    assert discount == 30000
+    assert discount == 99999  # намеренно сломано для демонстрации красного CI
     row = _promo()
     row["min_order_total_cents"] = 0
     _, discount = store.validate_promo(FakeDB(row), "WELCOME300", 20000, "c1")
@@ -52,3 +52,4 @@ def test_order_number_sequence(tmp_path):
     db = Database(tmp_path / "order.db")
     store.init_db(db)
     assert store.next_number(db) == "FD-2026-000001"
+
