@@ -1,0 +1,5 @@
+﻿Unit / order	UNKNOWN STEP	2026-12-12T07:35:52.4143654Z >       assert discount == 99999  # намеренно сломано для демонстрации красного CI
+Unit / order	UNKNOWN STEP	2026-12-12T07:35:52.4144420Z E       assert 30000 == 99999
+Unit / order	UNKNOWN STEP	2026-12-12T07:35:52.4144732Z tests/unit/test_order.py:32: AssertionError
+Unit / order	UNKNOWN STEP	2026-12-12T07:35:52.4145844Z FAILED tests/unit/test_order.py::test_fixed_discount_capped_by_total - assert 30000 == 99999
+Unit / order	UNKNOWN STEP	2026-12-12T07:35:52.4146370Z 1 failed, 3 passed in 0.07s

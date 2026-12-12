@@ -72,21 +72,29 @@ python scripts/smoke.py                  # smoke против localhost:8080
 
 ## 7. Прогоны
 
-- Успешный прогон (push в main): <https://github.com/Alfuslog/CI-CD-LR5/actions/runs/48946749633>
-- Неуспешный прогон (PR с падающим тестом): см. раздел 8.
+- **Успешный** (push в main, все 15 job зелёные, включая staging):
+  <https://github.com/Alfuslog/CI-CD-LR5/actions/runs/48947717050>
+- **Неуспешный** (PR #1 с падающим тестом):
+  <https://github.com/Alfuslog/CI-CD-LR5/actions/runs/48947759167>
+- Первый прогон <https://github.com/Alfuslog/CI-CD-LR5/actions/runs/48946749633> упал на
+  `package`: GHCR требует lowercase в имени репозитория образа (`Alfuslog` → `alfuslog`).
+  Исправлено шагом lowercasing в `ci.yml` — пример реальной ошибки конфигурации и её починки.
 
-Логи прогонов сохранены в [`cicd-runs/`](cicd-runs/).
+Логи сохранены в [`cicd-runs/`](cicd-runs/):
+
+- `success-summary.log` — `26 passed`, Redocly `Woohoo`, `SMOKE OK`, `health ok`;
+- `staging-deploy.log` — полный лог CD-этапа (compose из GHCR + smoke);
+- `failure-48947759167.log` — AssertionError падающего unit-теста.
 
 ## 8. Демонстрация неуспешного прогона
 
-Ветка `demo/failing-test` и PR из неё содержат намеренно сломанный unit-тест
-(`tests/unit/test_order.py`: неверное ожидание скидки).
+PR: <https://github.com/Alfuslog/CI-CD-LR5/pull/1> (ветка `demo/failing-test`).
+В ней намеренно сломан unit-тест order (`assert discount == 99999` вместо `30000`).
 
 Что показывает пайплайн:
 
-1. job `Unit / order` падает с AssertionError;
-2. `fail-fast: false` — остальные матричные job дорабатывают, видно, что сломан только order;
-3. `package` и `deploy-staging` **не запускаются** (зависят от тестов) — битый артефакт не публикуется;
-4. PR получает красный check, merge заблокирован настройками branch protection (при включении).
-
-После исправления теста PR зеленеет — это и есть цикл CI.
+1. `Unit / order` падает с `AssertionError: assert 30000 == 99999`;
+2. `Integration` тоже красный (полный прогон включает unit-тесты);
+3. `fail-fast: false` — остальные матричные job дорабатывают, видно область поломки;
+4. `package` и `deploy-staging` **skipped** (зависят от тестов) — битый артефакт не публикуется и не деплоится;
+5. PR получает красный check; после исправления теста прогон зеленеет — цикл CI замкнулся.

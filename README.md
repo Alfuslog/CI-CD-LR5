@@ -186,7 +186,7 @@ docker compose up --build
 python scripts/smoke.py
 ```
 
-Демонстрация сбоя: PR из ветки `demo/failing-test` — падает `Unit / order`, образы и деплой не запускаются.
+Демонстрация сбоя: [PR #1](https://github.com/Alfuslog/CI-CD-LR5/pull/1) из ветки `demo/failing-test` — падают `Unit / order` и `Integration`, образы и деплой skipped. Логи прогонов: [`docs/cicd-runs/`](docs/cicd-runs/).
 
 ---
 
