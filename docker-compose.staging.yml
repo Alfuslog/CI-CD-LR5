@@ -1,0 +1,16 @@
+# Staging-окружение для CD-этапа (ЛР5).
+# Образ берётся из реестра (GHCR), а не собирается локально.
+services:
+  app:
+    image: ghcr.io/alfuslog/foodflow-app:${IMAGE_TAG:-latest}
+    container_name: foodflow-staging
+    ports:
+      - "8080:8080"
+    environment:
+      FOODFLOW_DATA_DIR: /app/data
+    volumes:
+      - staging-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  staging-data:
